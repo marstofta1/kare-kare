@@ -113,7 +113,9 @@ const prefs = Object.assign({
   smudge: 0.6, toolSizes: { brush: 8, eraser: 30, smudge: 60 },
 }, JSON.parse(localStorage.getItem('kk-prefs') || '{}'));
 // eski sürümden kalan koyu hologram ayarını yeni şeffaf varsayılana çek
-if (!prefs.v || prefs.v < 2) { prefs.onionOp = 0.2; prefs.v = 2; localStorage.setItem("kk-prefs", JSON.stringify(prefs)); }
+if (!prefs.v || prefs.v < 2) { prefs.onionOp = 0.2; prefs.v = 2; }
+// v3: kalem algılanınca parmak çizimi artık kendiliğinden kapanmıyor; eski sürümün kapattığı ayarı geri aç
+if (prefs.v < 3) { prefs.pencilOnly = false; prefs.v = 3; localStorage.setItem('kk-prefs', JSON.stringify(prefs)); }
 const savePrefs = () => localStorage.setItem('kk-prefs', JSON.stringify(prefs));
 
 const S = {
@@ -727,7 +729,6 @@ function updateUndoBtns() {
 let stroke = null;
 const touches = new Map();
 let gesture = null;
-let penSeen = false;
 
 function canvasPoint(e) {
   const r = editCanvas.getBoundingClientRect();
@@ -941,10 +942,7 @@ viewport.addEventListener('pointerdown', e => {
   if (!S.project) return;
   closePopovers();
   if (S.playing) { stopPlay(); return; }
-  if (e.pointerType === 'pen' && !penSeen) {
-    penSeen = true;
-    if (!prefs.pencilOnly) { prefs.pencilOnly = true; savePrefs(); updatePenBtn(); toast('Apple Pencil algılandı – parmaklar artık yakınlaştırma için'); }
-  }
+  // Parmak: tek parmak çizer; ikinci parmak değince başlayan çizgi iptal edilir ve iki parmakla yakınlaştırma/kaydırma başlar.
   if (e.pointerType === 'touch') {
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (touches.size >= 2) {
