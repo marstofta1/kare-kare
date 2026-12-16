@@ -111,7 +111,7 @@ async function decodeImage(buf, type = 'image/png') {
 const prefs = Object.assign({
   tool: 'brush', color: '#000000', size: 8, opacity: 1, pressure: true,
   recent: [], onion: true, onionPrev: 1, onionNext: false, onionOp: 0.2, pencilOnly: false,
-  smudge: 0.6, fillTol: 40, toolSizes: { brush: 8, eraser: 30, smudge: 60 },
+  smudge: 0.6, smudgeSoft: 0, smudgeKeep: true, fillTol: 40, toolSizes: { brush: 8, eraser: 30, smudge: 60 },
 }, JSON.parse(localStorage.getItem('kk-prefs') || '{}'));
 // eski sürümden kalan koyu hologram ayarını yeni şeffaf varsayılana çek
 if (!prefs.v || prefs.v < 2) { prefs.onionOp = 0.2; prefs.v = 2; }
@@ -738,34 +738,33 @@ function canvasPoint(e) {
   return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height, p };
 }
 
-// ---------- Karıştırıcı (smudge/blend): renkleri yumuşak geçişle birbirine karıştırır ----------
-// Her adımda (dab) fırçanın altındaki bölge:
-//   1) bulanıklaştırılır (yan yana duran renkler ortalanır → yumuşak sınır),
-//   2) karıştırıcının taşıdığı renkle harmanlanır (sürüklenen renk yolda yavaşça değişir → geçiş/gradyan).
+// ---------- Karıştırıcı (smudge): renkleri boya gibi sürükleyerek birbirine karıştırır ----------
+// Karıştırıcı fırçanın altındaki boyayı "alır" ve gittiği yere sürer; taşıdığı renk yolda alttaki renkle
+// azar azar karışır → iki renk arasında geçiş oluşur ama görüntü bulanıklaşmaz (piksel ortalaması yapılmaz).
+// İsteğe bağlı "Yumuşatma" ayarı açılırsa ek olarak hafif bulanıklık uygulanır.
 // Hepsi önceden çarpılmış (premultiplied) renk uzayında yapılır; saydam alana doğru da düzgün solar.
-const SMUDGE_DRAG = 0.35; // taşınan rengin hedefteki payı (geri kalanı bulanıklık)
-const SMUDGE_PICK = 0.35; // karıştırıcının her adımda alttan aldığı renk oranı
+const SMUDGE_PICK = 0.3; // karıştırıcının her adımda alttan aldığı renk oranı
 
 function smudgeBegin(st, p) {
   const r = Math.max(2, prefs.size / 2);
-  const br = Math.max(1, Math.round(r * 0.5));          // bulanıklık yarıçapı
-  const d = Math.ceil(r * 2) + 2 + br * 2;               // bulanıklık komşuları görsün diye pay bırak
-  st.r = r; st.br = br; st.d = d; st.spacing = Math.max(1, r * 0.1); st.rest = 0;
-  // yumuşak dairesel maske: merkezde 1, kenara doğru (1-t²)² ile sıfıra iner
+  const soft = prefs.smudgeSoft || 0;
+  const br = soft > 0 ? Math.max(1, Math.round(r * 0.5 * soft)) : 0; // bulanıklık yarıçapı (0 = yok)
+  const d = Math.ceil(r * 2) + 2 + br * 2;
+  st.r = r; st.br = br; st.soft = soft; st.d = d; st.spacing = Math.max(1, r * 0.1); st.rest = 0;
+  // maske
   const mask = new Float32Array(d * d);
   for (let y = 0; y < d; y++) for (let x = 0; x < d; x++) {
     const dx = x + 0.5 - d / 2, dy = y + 0.5 - d / 2;
-    const t = (dx * dx + dy * dy) / (r * r);
-    mask[y * d + x] = t >= 1 ? 0 : (1 - t) * (1 - t);
+    const dist = Math.sqrt(dx * dx + dy * dy) / r;
+    mask[y * d + x] = dist >= 1 ? 0 : 1 - dist * dist; // parabolik: merkez güçlü, kenara doğru düzgün söner (halka izi bırakmaz)
   }
   st.mask = mask;
   st.P = new Float32Array(d * d * 4);
-  st.B = new Float32Array(d * d * 4);
-  st.T = new Float32Array(d * d * 4);
-  // taşınan renk = başlangıç noktasının (bulanıklaştırılmış) rengi
+  st.B = br ? new Float32Array(d * d * 4) : null;
+  st.T = br ? new Float32Array(d * d * 4) : null;
+  // taşınan boya = başlangıç noktasının altındaki renkler
   readPremul(st, Math.round(p.x - d / 2), Math.round(p.y - d / 2));
-  blur(st);
-  st.carried = st.B.slice();
+  st.carried = st.P.slice();
   st.last = p;
 }
 
@@ -778,7 +777,7 @@ function readPremul(st, x0, y0) {
   return img;
 }
 
-// ayrılabilir kutu bulanıklığı (yatay + dikey, iki tur ≈ gauss)
+// ayrılabilir kutu bulanıklığı (yalnızca Yumuşatma açıksa)
 function blurPass(src, dst, d, rad, horiz) {
   const inv = 1 / (2 * rad + 1);
   const step = horiz ? 4 : d * 4;
@@ -797,28 +796,31 @@ function blurPass(src, dst, d, rad, horiz) {
 function blur(st) {
   const { P, B, T, d, br } = st;
   blurPass(P, T, d, br, true); blurPass(T, B, d, br, false);
-  blurPass(B, T, d, br, true); blurPass(T, B, d, br, false);
 }
 
 function smudgeDab(st, cx, cy, pressure) {
   const d = st.d, x0 = Math.round(cx - d / 2), y0 = Math.round(cy - d / 2);
   const img = readPremul(st, x0, y0), a = img.data;
-  blur(st);
-  const P = st.P, B = st.B, C = st.carried, M = st.mask;
+  if (st.br) blur(st);
+  const P = st.P, B = st.B, C = st.carried, M = st.mask, soft = st.soft, keep = prefs.smudgeKeep;
   const strength = prefs.smudge * (st.type === 'pen' && prefs.pressure ? 0.25 + 0.75 * pressure : 1);
   for (let k = 0, j = 0; k < M.length; k++, j += 4) {
     const m = M[k];
     if (!m) continue;
     const s = m * strength, q = m * SMUDGE_PICK;
+    const pa = P[j + 3];
+    if (keep && pa <= 0) continue; // kenarı koru: boş zemine boya taşıma
     let na = 0;
     for (let c = 3; c >= 0; c--) {
-      const target = B[j + c] + (C[j + c] - B[j + c]) * SMUDGE_DRAG;
+      // hedef: taşınan boya (Yumuşatma açıksa biraz da bulanık ortalama)
+      const target = B ? C[j + c] + (B[j + c] - C[j + c]) * soft : C[j + c];
       const nv = P[j + c] + (target - P[j + c]) * s;
       C[j + c] += (nv - C[j + c]) * q;
       if (c === 3) na = nv;
       else a[j + c] = na > 0.003 ? nv / na : 0;
     }
-    a[j + 3] = na * 255;
+    // kenarı koru: rengi değiştir ama örtücülüğü (alfa) aynı bırak → şeklin dış hattı keskin kalır
+    a[j + 3] = keep ? pa * 255 : na * 255;
   }
   ectx.putImageData(img, x0, y0);
 }
@@ -1424,6 +1426,9 @@ function updateToolUI() {
   $('#smudgeBox').hidden = !sm;
   $('#smRange').value = Math.round(prefs.smudge * 100);
   $('#smLbl').textContent = Math.round(prefs.smudge * 100) + '%';
+  $('#keepChk').checked = prefs.smudgeKeep;
+  $('#softRange').value = Math.round(prefs.smudgeSoft * 100);
+  $('#softLbl').textContent = Math.round(prefs.smudgeSoft * 100) + '%';
   if (sm) { pv.style.background = 'radial-gradient(circle, #e5484d 0%, #b05aa0 45%, #3e63dd 100%)'; pv.style.opacity = 1; }
   $('#colorDot').style.background = prefs.color;
   $('#colorHex').textContent = prefs.color.toUpperCase();
@@ -1576,6 +1581,8 @@ function bindUI() {
   $('#opRange').oninput = e => { prefs.opacity = +e.target.value / 100; savePrefs(); updateToolUI(); };
   $('#pressChk').onchange = e => { prefs.pressure = e.target.checked; savePrefs(); };
   $('#fillTol').oninput = e => { prefs.fillTol = +e.target.value; savePrefs(); updateToolUI(); };
+  $('#keepChk').onchange = e => { prefs.smudgeKeep = e.target.checked; savePrefs(); };
+  $('#softRange').oninput = e => { prefs.smudgeSoft = +e.target.value / 100; savePrefs(); updateToolUI(); };
   $('#smRange').oninput = e => { prefs.smudge = +e.target.value / 100; savePrefs(); updateToolUI(); };
   $('#colorInput').oninput = e => setColor(e.target.value, false);
   $('#colorInput').onchange = e => setColor(e.target.value, true);

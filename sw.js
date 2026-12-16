@@ -1,5 +1,5 @@
 // Basit çevrimdışı önbellek: önce ağ, ağ yoksa önbellek (geliştirme sırasında güncellemeler hemen görünür).
-const CACHE = 'karekare-v6';
+const CACHE = 'karekare-v7';
 const FILES = ['./', 'index.html', 'css/style.css', 'js/app.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
