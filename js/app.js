@@ -62,6 +62,7 @@ const ICONS = {
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
   scenes: '<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 10h18M8 5l-2 5M14 5l-2 5M20 5l-2 5"/>',
   share: '<path d="M12 15V3M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 002 2h10a2 2 0 002-2v-7"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.8"/><path d="M21 16l-5-5-9 9"/>',
   download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
 };
 const icon = name => `<svg class="i" viewBox="0 0 24 24">${ICONS[name] || ''}</svg>`;
@@ -1644,6 +1645,51 @@ function confirmBox(msg, okLabel = 'Tamam') {
 }
 
 // ============================================================
+//  Fotoğraf ekleme: seçilen fotoğraflar şu anki karenin aktif katmanına
+// ============================================================
+async function importPhotos(files) {
+  if (!S.project) return;
+  polyFinish();
+  const imgs = [];
+  for (const f of files) {
+    try { imgs.push(await createImageBitmap(f, { imageOrientation: 'from-image' })); }
+    catch (e) {
+      try { imgs.push(await createImageBitmap(f)); } catch (e2) { console.warn('Fotoğraf açılamadı', f.name, e2); }
+    }
+  }
+  if (!imgs.length) { toast('Fotoğraf açılamadı'); return; }
+  // Birden çok fotoğrafı ızgaraya diz: en büyük toplam alanı veren sütun sayısını seç
+  const n = imgs.length, pad = n > 1 ? Math.round(Math.min(W, H) * 0.015) : 0;
+  let best = null;
+  for (let cols = 1; cols <= n; cols++) {
+    const rows = Math.ceil(n / cols), cw = (W - pad * (cols + 1)) / cols, ch = (H - pad * (rows + 1)) / rows;
+    let area = 0;
+    for (const im of imgs) { const k = Math.min(cw / im.width, ch / im.height); area += im.width * im.height * k * k; }
+    if (!best || area > best.area) best = { cols, rows, cw, ch, area };
+  }
+  const before = ectx.getImageData(0, 0, W, H);
+  ectx.save();
+  ectx.imageSmoothingQuality = 'high';
+  imgs.forEach((im, i) => {
+    const c = i % best.cols, r = Math.floor(i / best.cols);
+    const inRow = Math.min(best.cols, n - r * best.cols); // son satırı ortala
+    const offX = (best.cols - inRow) * (best.cw + pad) / 2;
+    const k = Math.min(best.cw / im.width, best.ch / im.height);
+    const w = im.width * k, hh = im.height * k;
+    const x = pad + offX + c * (best.cw + pad) + (best.cw - w) / 2;
+    const y = pad + r * (best.ch + pad) + (best.ch - hh) / 2;
+    ectx.drawImage(im, x, y, w, hh);
+    im.close && im.close();
+  });
+  ectx.restore();
+  pushUndo(curKey(), before);
+  S.editDirty = true;
+  serial(commitEdit);
+  const L = layer();
+  toast(n > 1 ? n + ' fotoğraf eklendi' : 'Fotoğraf eklendi' + (L && !L.visible ? ' (katman gizli!)' : ''));
+}
+
+// ============================================================
 //  Uygulama olarak yükleme (PWA)
 // ============================================================
 let installEvt = null;
@@ -1663,7 +1709,7 @@ function setupInstall() {
     }
     const body = el('div', 'install-help');
     const steps = isIOS()
-      ? ['Bu sayfayı <b>Safari</b>\'de aç.', 'Üst çubuktaki <b>Paylaş</b> düğmesine dokun <span class="ic-inline" data-ic="share"></span>', '<b>Ana Ekrana Ekle</b>\'yi seç ve <b>Ekle</b>\'ye dokun.', 'Kare Kare artık ana ekranında: tam ekran açılır, internetsiz de çalışır.']
+      ? ['Bu sayfayı <b>Safari</b>\'de aç.', 'Üst çubuktaki <b>Paylaş</b> düğmesine dokun <span class="ic-inline" data-ic="share"></span>', '<b>Ana Ekrana Ekle</b>\'yi seç.', 'Açılan pencerede <b>Web Uygulaması olarak aç</b> anahtarı <b>açık</b> olsun, sonra <b>Ekle</b>\'ye dokun.', 'Ana ekrandaki Kare Kare simgesinden aç: Safari olmadan, tam ekran uygulama olarak açılır ve internetsiz çalışır.', 'Daha önce eklediğin simge Safari\'de açılıyorsa onu silip bu adımlarla yeniden ekle.']
       : ['Tarayıcının menüsünü aç (<b>⋮</b>) ya da adres çubuğundaki <b>yükle</b> simgesine bas.', '<b>Uygulamayı yükle</b> / <b>Ana ekrana ekle</b>\'yi seç.', 'Kare Kare kendi penceresinde açılır, internetsiz de çalışır.'];
     const ol = el('ol'); steps.forEach(t => { const li = el('li'); li.innerHTML = t; ol.append(li); });
     const note = el('p', 'hint'); note.textContent = 'Projelerin cihazında saklanır; uygulama güncellemeleri kendiliğinden gelir.';
@@ -2100,6 +2146,8 @@ function bindUI() {
   $('#btnUndo').onclick = undo;
   $('#btnRedo').onclick = redo;
   $('#btnPlay').onclick = togglePlay;
+  $('#btnPhoto').onclick = () => { if (S.playing) stopPlay(); $('#photoInput').click(); };
+  $('#photoInput').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) importPhotos(f); };
   $('#btnExport').onclick = exportDialog;
   $('#btnAddFrame').onclick = addFrame;
   $('#btnDupFrame').onclick = dupFrame;
