@@ -1513,7 +1513,7 @@ function setupSizeSlider() {
     e.preventDefault();
     closePopovers();
     drag = e.pointerId;
-    sl.setPointerCapture(e.pointerId);
+    try { sl.setPointerCapture(e.pointerId); } catch (_) {}
     sl.classList.add('drag');
     apply(e);
   });
