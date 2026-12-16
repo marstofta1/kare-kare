@@ -1643,6 +1643,37 @@ function confirmBox(msg, okLabel = 'Tamam') {
   return modal('Emin misin?', body, [{ label: 'Vazgeç', cls: 'ghost', value: false }, { label: okLabel, cls: 'danger', value: true }]);
 }
 
+// ============================================================
+//  Uygulama olarak yükleme (PWA)
+// ============================================================
+let installEvt = null;
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function updateInstallBtn() { $('#btnInstall').hidden = isStandalone(); }
+function setupInstall() {
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; updateInstallBtn(); });
+  window.addEventListener('appinstalled', () => { installEvt = null; toast('Kare Kare yüklendi — ana ekrandan açabilirsin'); updateInstallBtn(); });
+  $('#btnInstall').addEventListener('click', async () => {
+    if (installEvt) {
+      installEvt.prompt();
+      const r = await installEvt.userChoice.catch(() => null);
+      installEvt = null;
+      if (r && r.outcome === 'accepted') $('#btnInstall').hidden = true;
+      return;
+    }
+    const body = el('div', 'install-help');
+    const steps = isIOS()
+      ? ['Bu sayfayı <b>Safari</b>\'de aç.', 'Üst çubuktaki <b>Paylaş</b> düğmesine dokun <span class="ic-inline" data-ic="share"></span>', '<b>Ana Ekrana Ekle</b>\'yi seç ve <b>Ekle</b>\'ye dokun.', 'Kare Kare artık ana ekranında: tam ekran açılır, internetsiz de çalışır.']
+      : ['Tarayıcının menüsünü aç (<b>⋮</b>) ya da adres çubuğundaki <b>yükle</b> simgesine bas.', '<b>Uygulamayı yükle</b> / <b>Ana ekrana ekle</b>\'yi seç.', 'Kare Kare kendi penceresinde açılır, internetsiz de çalışır.'];
+    const ol = el('ol'); steps.forEach(t => { const li = el('li'); li.innerHTML = t; ol.append(li); });
+    const note = el('p', 'hint'); note.textContent = 'Projelerin cihazında saklanır; uygulama güncellemeleri kendiliğinden gelir.';
+    body.append(ol, note);
+    $$('[data-ic]', body).forEach(x => x.innerHTML = icon(x.dataset.ic));
+    modal('Uygulamayı yükle', body, [{ label: 'Tamam', cls: 'primary', value: true }]);
+  });
+  updateInstallBtn();
+}
+
 function setupSegs(root) {
   $$('.seg', root).forEach(seg => seg.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
@@ -2182,7 +2213,7 @@ viewport.addEventListener('pointerdown', () => { spaceTap = false; }, true);
 async function init() {
   fillIcons();
   buildPalette(); buildRecent(); setupSizeSlider();
-  bindUI();
+  bindUI(); setupInstall();
   updateToolUI(); updatePenBtn(); updateOnionUI();
   try {
     await dbOpen();

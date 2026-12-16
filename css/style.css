@@ -375,3 +375,8 @@ video.export-preview { max-height: 50vh; }
 .layer-row .ib.off { opacity: .35; }
 .layer-actions { display: flex; align-items: center; gap: 4px; margin-top: 8px; }
 .layer-actions .btn { margin-right: auto; height: 40px; }
+
+/* Yükleme yönergesi */
+.install-help ol { margin: 0; padding-left: 22px; line-height: 1.7; }
+.install-help li { margin-bottom: 6px; }
+.install-help .ic-inline svg { width: 18px; height: 18px; vertical-align: -3px; }

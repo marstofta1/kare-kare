@@ -11,6 +11,6 @@ iPad (Apple Pencil) ve tarayıcıda çalışan kare-kare animasyon uygulaması.
 - Şekil araçları: çizgi, dikdörtgen, elips, çokgen (köşe köşe; perspektifli yüzeyler için) — dolu/kontur, kare/daire, merkezden, açı yaslama
 - MP4 video dışa aktarma
 
-**iPad'e yükleme:** Siteyi Safari'de aç → Paylaş → **Ana Ekrana Ekle**.
+**Uygulama olarak yükleme:** Ana menüdeki **Uygulamayı Yükle** düğmesine bas. Chrome/Edge'de (Windows, Android) tek dokunuşla yüklenir; iPad'de Safari → Paylaş → **Ana Ekrana Ekle**. Yüklenen uygulama tam ekran açılır ve internetsiz çalışır.
 
 Yerelde çalıştırma: `node server.js` → http://localhost:8000
