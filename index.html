@@ -58,6 +58,7 @@
   <div class="workspace">
     <aside class="toolbar">
       <button class="tool" data-tool="brush" data-ic="brush" title="Fırça (B)"></button>
+      <button class="tool" data-tool="smudge" data-ic="smudge" title="Karıştırıcı (M)"></button>
       <button class="tool" data-tool="eraser" data-ic="eraser" title="Silgi (E)"></button>
       <div class="sep-h"></div>
       <button class="tool size-btn" id="btnSize" title="Kalınlık"><i id="sizeDot"></i><small id="sizeLbl">8</small></button>
@@ -98,12 +99,19 @@
 
 <!-- ============ POPOVER'LAR ============ -->
 <div id="popSize" class="popover">
-  <h4>Kalınlık</h4>
+  <h4 id="popSizeTitle">Kalınlık</h4>
   <div class="size-preview"><i id="sizePreview"></i></div>
-  <input type="range" id="sizeRange" min="1" max="100" step="1">
-  <h4>Opaklık <span id="opLbl"></span></h4>
-  <input type="range" id="opRange" min="5" max="100" step="1">
-  <label class="check"><input type="checkbox" id="pressChk"> Kalem basıncı kalınlığı etkilesin</label>
+  <input type="range" id="sizeRange" min="1" max="150" step="1">
+  <div id="opBox">
+    <h4>Opaklık <span id="opLbl"></span></h4>
+    <input type="range" id="opRange" min="5" max="100" step="1">
+  </div>
+  <div id="smudgeBox" hidden>
+    <h4>Karıştırma gücü <span id="smLbl"></span></h4>
+    <input type="range" id="smRange" min="5" max="100" step="1">
+    <p class="hint">Düşük: hafif, yumuşak geçiş · Yüksek: rengi daha uzağa sürükler</p>
+  </div>
+  <label class="check"><input type="checkbox" id="pressChk"> Kalem basıncı etkilesin</label>
 </div>
 
 <div id="popColor" class="popover">

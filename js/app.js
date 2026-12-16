@@ -36,6 +36,7 @@ const ICONS = {
   onion: '<rect x="2.5" y="2.5" width="12" height="12" rx="2.5" stroke-dasharray="2 2.5"/><rect x="9.5" y="9.5" width="12" height="12" rx="2.5"/>',
   video: '<rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5l6-3.5v10l-6-3.5"/>',
   brush: '<path d="M18.5 2.5a2.1 2.1 0 013 3L10 17l-4 1 1-4z"/><path d="M15 6l3 3"/><path d="M3 21c2 0 3-1 3-3"/>',
+  smudge: '<path d="M12 2.5s6.5 7 6.5 11.5a6.5 6.5 0 01-13 0C5.5 9.5 12 2.5 12 2.5z"/><path d="M8.8 14.5a3.3 3.3 0 003.4 3.2"/>',
   eraser: '<path d="M7 21h13"/><path d="M4.5 15.5l10-10a2 2 0 012.8 0l3.2 3.2a2 2 0 010 2.8L12 20H8.5z"/><path d="M9 11l6 6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3"/>',
@@ -109,6 +110,7 @@ async function decodeImage(buf, type = 'image/png') {
 const prefs = Object.assign({
   tool: 'brush', color: '#000000', size: 8, opacity: 1, pressure: true,
   recent: [], onion: true, onionPrev: 1, onionNext: false, onionOp: 0.2, pencilOnly: false,
+  smudge: 0.6, toolSizes: { brush: 8, eraser: 30, smudge: 60 },
 }, JSON.parse(localStorage.getItem('kk-prefs') || '{}'));
 // eski sürümden kalan koyu hologram ayarını yeni şeffaf varsayılana çek
 if (!prefs.v || prefs.v < 2) { prefs.onionOp = 0.2; prefs.v = 2; localStorage.setItem("kk-prefs", JSON.stringify(prefs)); }
@@ -145,7 +147,8 @@ function serial(fn) {
 const viewport = $('#viewport'), stage = $('#stage');
 const editCanvas = $('#editCanvas'), onionCanvas = $('#onionCanvas'),
       strokeCanvas = $('#strokeCanvas'), playCanvas = $('#playCanvas');
-const ectx = editCanvas.getContext('2d');
+// willReadFrequently: karıştırıcı ve geri al sık sık piksel okuduğu için kanvası CPU'da tutar (iPad'de çok daha hızlı)
+const ectx = editCanvas.getContext('2d', { willReadFrequently: true });
 const octx = onionCanvas.getContext('2d');
 const sctx = strokeCanvas.getContext('2d');
 const pctx = playCanvas.getContext('2d');
@@ -733,7 +736,110 @@ function canvasPoint(e) {
   return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height, p };
 }
 
+// ---------- Karıştırıcı (smudge/blend): renkleri yumuşak geçişle birbirine karıştırır ----------
+// Her adımda (dab) fırçanın altındaki bölge:
+//   1) bulanıklaştırılır (yan yana duran renkler ortalanır → yumuşak sınır),
+//   2) karıştırıcının taşıdığı renkle harmanlanır (sürüklenen renk yolda yavaşça değişir → geçiş/gradyan).
+// Hepsi önceden çarpılmış (premultiplied) renk uzayında yapılır; saydam alana doğru da düzgün solar.
+const SMUDGE_DRAG = 0.35; // taşınan rengin hedefteki payı (geri kalanı bulanıklık)
+const SMUDGE_PICK = 0.35; // karıştırıcının her adımda alttan aldığı renk oranı
+
+function smudgeBegin(st, p) {
+  const r = Math.max(2, prefs.size / 2);
+  const br = Math.max(1, Math.round(r * 0.5));          // bulanıklık yarıçapı
+  const d = Math.ceil(r * 2) + 2 + br * 2;               // bulanıklık komşuları görsün diye pay bırak
+  st.r = r; st.br = br; st.d = d; st.spacing = Math.max(1, r * 0.1); st.rest = 0;
+  // yumuşak dairesel maske: merkezde 1, kenara doğru (1-t²)² ile sıfıra iner
+  const mask = new Float32Array(d * d);
+  for (let y = 0; y < d; y++) for (let x = 0; x < d; x++) {
+    const dx = x + 0.5 - d / 2, dy = y + 0.5 - d / 2;
+    const t = (dx * dx + dy * dy) / (r * r);
+    mask[y * d + x] = t >= 1 ? 0 : (1 - t) * (1 - t);
+  }
+  st.mask = mask;
+  st.P = new Float32Array(d * d * 4);
+  st.B = new Float32Array(d * d * 4);
+  st.T = new Float32Array(d * d * 4);
+  // taşınan renk = başlangıç noktasının (bulanıklaştırılmış) rengi
+  readPremul(st, Math.round(p.x - d / 2), Math.round(p.y - d / 2));
+  blur(st);
+  st.carried = st.B.slice();
+  st.last = p;
+}
+
+function readPremul(st, x0, y0) {
+  const img = ectx.getImageData(x0, y0, st.d, st.d), a = img.data, P = st.P;
+  for (let j = 0; j < a.length; j += 4) {
+    const al = a[j + 3] / 255;
+    P[j] = a[j] * al; P[j + 1] = a[j + 1] * al; P[j + 2] = a[j + 2] * al; P[j + 3] = al;
+  }
+  return img;
+}
+
+// ayrılabilir kutu bulanıklığı (yatay + dikey, iki tur ≈ gauss)
+function blurPass(src, dst, d, rad, horiz) {
+  const inv = 1 / (2 * rad + 1);
+  const step = horiz ? 4 : d * 4;
+  for (let line = 0; line < d; line++) {
+    for (let c = 0; c < 4; c++) {
+      const base = (horiz ? line * d * 4 : line * 4) + c;
+      let sum = 0;
+      for (let i = -rad; i <= rad; i++) sum += src[base + clamp(i, 0, d - 1) * step];
+      for (let i = 0; i < d; i++) {
+        dst[base + i * step] = sum * inv;
+        sum += src[base + Math.min(i + rad + 1, d - 1) * step] - src[base + Math.max(i - rad, 0) * step];
+      }
+    }
+  }
+}
+function blur(st) {
+  const { P, B, T, d, br } = st;
+  blurPass(P, T, d, br, true); blurPass(T, B, d, br, false);
+  blurPass(B, T, d, br, true); blurPass(T, B, d, br, false);
+}
+
+function smudgeDab(st, cx, cy, pressure) {
+  const d = st.d, x0 = Math.round(cx - d / 2), y0 = Math.round(cy - d / 2);
+  const img = readPremul(st, x0, y0), a = img.data;
+  blur(st);
+  const P = st.P, B = st.B, C = st.carried, M = st.mask;
+  const strength = prefs.smudge * (st.type === 'pen' && prefs.pressure ? 0.25 + 0.75 * pressure : 1);
+  for (let k = 0, j = 0; k < M.length; k++, j += 4) {
+    const m = M[k];
+    if (!m) continue;
+    const s = m * strength, q = m * SMUDGE_PICK;
+    let na = 0;
+    for (let c = 3; c >= 0; c--) {
+      const target = B[j + c] + (C[j + c] - B[j + c]) * SMUDGE_DRAG;
+      const nv = P[j + c] + (target - P[j + c]) * s;
+      C[j + c] += (nv - C[j + c]) * q;
+      if (c === 3) na = nv;
+      else a[j + c] = na > 0.003 ? nv / na : 0;
+    }
+    a[j + 3] = na * 255;
+  }
+  ectx.putImageData(img, x0, y0);
+}
+
+function smudgeTo(st, p) {
+  const dx = p.x - st.last.x, dy = p.y - st.last.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.5) return;
+  let t = st.spacing - st.rest;
+  while (t <= len) {
+    smudgeDab(st, st.last.x + dx * t / len, st.last.y + dy * t / len, p.p);
+    t += st.spacing;
+  }
+  st.rest = len - (t - st.spacing);
+  st.last = p;
+}
+
 function beginStroke(e) {
+  if (prefs.tool === 'smudge') {
+    stroke = { id: e.pointerId, type: e.pointerType, tool: 'smudge', ctx: ectx, before: ectx.getImageData(0, 0, W, H) };
+    smudgeBegin(stroke, canvasPoint(e));
+    return;
+  }
   const ctx = prefs.tool === 'eraser' ? ectx : sctx;
   stroke = {
     id: e.pointerId, type: e.pointerType, tool: prefs.tool, ctx,
@@ -748,6 +854,7 @@ function beginStroke(e) {
 
 function addPoint(p) {
   const st = stroke, ctx = st.ctx;
+  if (st.tool === 'smudge') return smudgeTo(st, p);
   const target = prefs.size * (0.15 + 0.85 * p.p);
   st.w = st.w == null ? target : st.w * 0.55 + target * 0.45;
   if (!st.last) {
@@ -768,6 +875,13 @@ function addPoint(p) {
 
 function endStroke() {
   const st = stroke; if (!st) return;
+  if (st.tool === 'smudge') {
+    pushUndo(curId(), st.before);
+    stroke = null;
+    S.editDirty = true;
+    serial(commitEdit);
+    return;
+  }
   if (st.last && st.mid !== st.last) {
     st.ctx.lineWidth = st.w;
     st.ctx.beginPath(); st.ctx.moveTo(st.mid.x, st.mid.y); st.ctx.lineTo(st.last.x, st.last.y); st.ctx.stroke();
@@ -1201,16 +1315,31 @@ function updateToolUI() {
   $('#opRange').value = Math.round(prefs.opacity * 100);
   $('#opLbl').textContent = Math.round(prefs.opacity * 100) + '%';
   $('#pressChk').checked = prefs.pressure;
+  const sm = prefs.tool === 'smudge';
+  $('#popSizeTitle').textContent = sm ? 'Karıştırıcı boyutu' : prefs.tool === 'eraser' ? 'Silgi kalınlığı' : 'Fırça kalınlığı';
+  $('#opBox').hidden = sm;
+  $('#smudgeBox').hidden = !sm;
+  $('#smRange').value = Math.round(prefs.smudge * 100);
+  $('#smLbl').textContent = Math.round(prefs.smudge * 100) + '%';
+  if (sm) { pv.style.background = 'radial-gradient(circle, #e5484d 0%, #b05aa0 45%, #3e63dd 100%)'; pv.style.opacity = 1; }
   $('#colorDot').style.background = prefs.color;
   $('#colorHex').textContent = prefs.color.toUpperCase();
   $('#colorInput').value = prefs.color;
   $$('#palette button').forEach(b => b.classList.toggle('on', b.dataset.c === prefs.color));
   updateCursorSize();
 }
-function setTool(t) { prefs.tool = t; savePrefs(); updateToolUI(); }
+// her araç kendi kalınlığını hatırlar
+function setTool(t) {
+  if (t === prefs.tool) return updateToolUI();
+  prefs.toolSizes[prefs.tool] = prefs.size;
+  prefs.tool = t;
+  prefs.size = prefs.toolSizes[t] || prefs.size;
+  savePrefs(); updateToolUI();
+  if (t === 'smudge') toast('Karıştırıcı: iki rengin sınırında sürükle', 1800);
+}
 function setColor(c, addRecent = true) {
   prefs.color = c.toLowerCase();
-  if (prefs.tool === 'eraser') prefs.tool = 'brush';
+  if (prefs.tool !== 'brush') setTool('brush');
   if (addRecent) {
     prefs.recent = [prefs.color, ...prefs.recent.filter(x => x !== prefs.color)].slice(0, 8);
     buildRecent();
@@ -1298,6 +1427,7 @@ function bindUI() {
   $('#sizeRange').oninput = e => { prefs.size = +e.target.value; savePrefs(); updateToolUI(); };
   $('#opRange').oninput = e => { prefs.opacity = +e.target.value / 100; savePrefs(); updateToolUI(); };
   $('#pressChk').onchange = e => { prefs.pressure = e.target.checked; savePrefs(); };
+  $('#smRange').oninput = e => { prefs.smudge = +e.target.value / 100; savePrefs(); updateToolUI(); };
   $('#colorInput').oninput = e => setColor(e.target.value, false);
   $('#colorInput').onchange = e => setColor(e.target.value, true);
 
@@ -1323,13 +1453,14 @@ document.addEventListener('keydown', e => {
   else if (mod) return;
   else if (k === 'b') setTool('brush');
   else if (k === 'e') setTool('eraser');
+  else if (k === 'm') setTool('smudge');
   else if (k === 'n') addFrame();
   else if (k === 'd') dupFrame();
   else if (k === 'o') $('#btnOnion').click();
   else if (k === 'arrowleft' || k === ',') gotoFrame(S.frameIdx - 1);
   else if (k === 'arrowright' || k === '.') gotoFrame(S.frameIdx + 1);
-  else if (k === '[') { prefs.size = clamp(prefs.size - 2, 1, 100); updateToolUI(); savePrefs(); }
-  else if (k === ']') { prefs.size = clamp(prefs.size + 2, 1, 100); updateToolUI(); savePrefs(); }
+  else if (k === '[') { prefs.size = clamp(prefs.size - 2, 1, 150); updateToolUI(); savePrefs(); }
+  else if (k === ']') { prefs.size = clamp(prefs.size + 2, 1, 150); updateToolUI(); savePrefs(); }
   else if (k === ' ') { e.preventDefault(); if (e.repeat) spaceDown = true; else { spaceDown = true; spaceTap = true; } }
   else if (k === '0') resetView();
 });

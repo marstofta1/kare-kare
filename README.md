@@ -4,6 +4,7 @@ iPad (Apple Pencil) ve tarayıcıda çalışan kare-kare animasyon uygulaması.
 
 - Önceki karenin hologramı (onion skin)
 - Sahneler, renk, kalınlık, opaklık, geri al / yinele
+- Karıştırıcı: iki rengi yumuşak geçişle birbirine karıştırır
 - MP4 video dışa aktarma
 
 **iPad'e yükleme:** Siteyi Safari'de aç → Paylaş → **Ana Ekrana Ekle**.
