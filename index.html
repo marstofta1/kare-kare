@@ -165,12 +165,13 @@
     <button data-v="line" data-ic="line" title="Düz çizgi"></button>
     <button data-v="rect" data-ic="rect" title="Dikdörtgen / kare"></button>
     <button data-v="ellipse" data-ic="ellipse" title="Elips / daire"></button>
+    <button data-v="poly" data-ic="poly" title="Çokgen (köşe köşe)"></button>
   </div>
   <label class="check" id="shapeFillRow"><input type="checkbox" id="shapeFill"> İçi dolu</label>
   <label class="check" id="shapeKeepRow"><input type="checkbox" id="shapeKeep"> Kare / tam daire yap</label>
   <label class="check" id="shapeCenterRow"><input type="checkbox" id="shapeCenter"> Merkezden çiz</label>
   <label class="check" id="shapeSnapRow"><input type="checkbox" id="shapeSnap"> Yatay / dikey / 15°lere yasla</label>
-  <p class="hint">Sürükleyerek çiz. Kalınlık soldaki kaydırıcıdan, renk renk düğmesinden. Klavyede Shift = kare/daire/açı, Alt = merkezden.</p>
+  <p class="hint" id="shapeHint"></p>
 </div>
 
 <div id="popColor" class="popover color-pop">

@@ -47,6 +47,7 @@ const ICONS = {
   line: '<path d="M5 19L19 5"/><circle cx="5" cy="19" r="1.5" fill="currentColor"/><circle cx="19" cy="5" r="1.5" fill="currentColor"/>',
   rect: '<rect x="4" y="6" width="16" height="12" rx="1"/>',
   ellipse: '<ellipse cx="12" cy="12" rx="9" ry="6.5"/>',
+  poly: '<path d="M4 18l3-12 10-2 3 10-9 7z"/>',
   fill: '<path d="M4 12.5L10.5 6l7 7-6.5 6.5z"/><path d="M4 12.5h13.5"/><path d="M7.5 3l3 3"/><path d="M20 15.5s1.8 2.3 1.8 3.5a1.8 1.8 0 01-3.6 0c0-1.2 1.8-3.5 1.8-3.5z"/>',
   smudge: '<path d="M12 2.5s6.5 7 6.5 11.5a6.5 6.5 0 01-13 0C5.5 9.5 12 2.5 12 2.5z"/><path d="M8.8 14.5a3.3 3.3 0 003.4 3.2"/>',
   eraser: '<path d="M7 21h13"/><path d="M4.5 15.5l10-10a2 2 0 012.8 0l3.2 3.2a2 2 0 010 2.8L12 20H8.5z"/><path d="M9 11l6 6"/>',
@@ -491,6 +492,7 @@ function refreshAll() {
 }
 
 function gotoFrame(i) {
+  polyFinish();
   return serial(async () => {
     if (S.playing) stopPlay();
     await commitEdit();
@@ -762,6 +764,7 @@ function pushUndo(fid, img, keepRedo = false) {
   updateUndoBtns();
 }
 function undo() {
+  if (polyBack()) return;
   if (stroke || S.playing || !S.project) return;
   const fid = curKey(), a = hist.u.get(fid);
   if (!a || !a.length) return toast('Geri alınacak bir şey yok', 1200);
@@ -1079,9 +1082,70 @@ function renderShape(st) {
     : `${Math.round(g.w)} × ${Math.round(g.h)} px`;
 }
 
+// ---------- Çokgen: her dokunuş bir köşe; ilk noktaya dokununca / çift dokununca / Enter ile kapanır ----------
+let poly = null; // { pts:[{x,y}], before: ImageData }
+const scr = () => 1 / (view.bs * view.z); // 1 ekran pikseli kaç tuval pikseli
+function polySnap(prev, p) {
+  if (!prev || !(shiftDown || prefs.shapeSnap)) return p;
+  const dx = p.x - prev.x, dy = p.y - prev.y, len = Math.hypot(dx, dy);
+  const ang = Math.atan2(dy, dx), step = Math.PI / 12, sn = Math.round(ang / step) * step;
+  if (shiftDown || Math.abs(sn - ang) < 3 * Math.PI / 180) return { x: prev.x + len * Math.cos(sn), y: prev.y + len * Math.sin(sn) };
+  return p;
+}
+function renderPoly(markers = true) {
+  sctx.clearRect(0, 0, W, H);
+  if (!poly || !poly.pts.length) return;
+  const pts = poly.pts;
+  sctx.globalCompositeOperation = 'source-over';
+  sctx.strokeStyle = sctx.fillStyle = prefs.color;
+  sctx.lineWidth = prefs.size; sctx.lineCap = 'round'; sctx.lineJoin = 'round';
+  sctx.beginPath(); sctx.moveTo(pts[0].x, pts[0].y);
+  for (const q of pts.slice(1)) sctx.lineTo(q.x, q.y);
+  if (prefs.shapeFill && pts.length > 2) { sctx.closePath(); sctx.fill(); }
+  else { if (!markers && pts.length > 2) sctx.closePath(); sctx.stroke(); }
+  if (markers) {
+    // ilk noktayı halka ile göster: buraya dokununca şekil kapanır
+    const R = 12 * scr();
+    sctx.save(); sctx.lineWidth = 2.5 * scr(); sctx.strokeStyle = '#7c5cff';
+    sctx.beginPath(); sctx.arc(pts[0].x, pts[0].y, R, 0, Math.PI * 2); sctx.stroke();
+    sctx.strokeStyle = '#fff'; sctx.lineWidth = 1 * scr(); sctx.stroke(); sctx.restore();
+  }
+  $('#frameBadge').textContent = `${pts.length} köşe · bitirmek için ilk noktaya dokun`;
+}
+function polyFinish() {
+  if (!poly) return;
+  const p = poly; poly = null;
+  if (stroke && stroke.tool === 'poly') stroke = null;
+  if (p.pts.length < 2) { sctx.clearRect(0, 0, W, H); updateBadge(); return; }
+  poly = p; renderPoly(false); poly = null;
+  updateBadge();
+  ectx.save(); ectx.globalAlpha = prefs.opacity; ectx.drawImage(strokeCanvas, 0, 0); ectx.restore();
+  sctx.clearRect(0, 0, W, H);
+  pushUndo(curKey(), p.before);
+  S.editDirty = true;
+  serial(commitEdit);
+}
+function polyCancel() { if (!poly) return; poly = null; sctx.clearRect(0, 0, W, H); updateBadge(); }
+function polyBack() {
+  if (!poly) return false;
+  poly.pts.pop();
+  if (!poly.pts.length) polyCancel(); else renderPoly();
+  return true;
+}
+
 function beginStroke(e) {
   if (prefs.tool !== 'picker' && !layer().visible) { toast('Bu katman gizli – önce görünür yap'); return; }
   if (prefs.tool === 'fill') { doFill(e); return; }
+  if (prefs.tool === 'shape' && prefs.shape === 'poly') {
+    const p = canvasPoint(e);
+    if (!poly) poly = { pts: [], before: ectx.getImageData(0, 0, W, H) };
+    const prev = poly.pts[poly.pts.length - 1];
+    poly.pts.push(polySnap(prev, { x: p.x, y: p.y }));
+    stroke = { id: e.pointerId, type: e.pointerType, tool: 'poly' };
+    strokeCanvas.style.opacity = prefs.opacity * layer().opacity;
+    renderPoly();
+    return;
+  }
   if (prefs.tool === 'shape') {
     const p = canvasPoint(e);
     stroke = { id: e.pointerId, type: e.pointerType, tool: 'shape', ctx: sctx, before: ectx.getImageData(0, 0, W, H), a: p, b: p };
@@ -1114,6 +1178,7 @@ function addPoint(p) {
   const st = stroke;
   if (st.tool === 'picker') return pickAt(st, p);
   if (st.tool === 'shape') { st.b = p; st.moved = true; return renderShape(st); }
+  if (st.tool === 'poly') { const n = poly.pts.length; poly.pts[n - 1] = polySnap(poly.pts[n - 2], { x: p.x, y: p.y }); return renderPoly(); }
   if (st.tool === 'smudge') return smudgeTo(st, p);
   // Çizgi düzeltme ("tembel ip"): fırça ucu kalemi belli bir mesafeden ipe bağlıymış gibi izler;
   // eldeki küçük titremeler çizgiye geçmez. Mesafe ekranda sabit (yakınlaştırmadan bağımsız) tutulur.
@@ -1154,6 +1219,16 @@ function drawPoint(st, p) {
 
 function endStroke() {
   const st = stroke; if (!st) return;
+  if (st.tool === 'poly') {
+    stroke = null;
+    const pts = poly.pts, n = pts.length, last = pts[n - 1], tol = 14 * scr();
+    // ilk noktaya dokunuldu → kapat
+    if (n > 3 && Math.hypot(last.x - pts[0].x, last.y - pts[0].y) < tol) { pts.pop(); return polyFinish(); }
+    // son noktaya tekrar dokunuldu (çift dokunma) → bitir
+    if (n > 1 && Math.hypot(last.x - pts[n - 2].x, last.y - pts[n - 2].y) < tol * 0.7) { pts.pop(); return polyFinish(); }
+    if (n === 1) toast('Çokgen: köşelere dokun · ilk noktaya dokunarak ya da çift dokunarak bitir', 2200);
+    return renderPoly();
+  }
   if (st.tool === 'shape') {
     stroke = null;
     updateBadge();
@@ -1206,6 +1281,7 @@ function cancelStroke() {
   if (!stroke) return;
   if (stroke.tool === 'picker') { $('#pickLoupe').style.display = 'none'; stroke = null; return; }
   if (stroke.tool === 'shape') { sctx.clearRect(0, 0, W, H); stroke = null; updateBadge(); return; }
+  if (stroke.tool === 'poly') { stroke = null; polyBack(); return; } // iki parmak jesti: bu dokunuşun eklediği köşeyi geri al
   ectx.putImageData(stroke.before, 0, 0);
   stroke.ctx.globalCompositeOperation = 'source-over';
   sctx.clearRect(0, 0, W, H);
@@ -1694,6 +1770,7 @@ function showGhost() {
 
 // her araç kendi kalınlığını hatırlar
 function setTool(t) {
+  polyFinish();
   if (t === prefs.tool) return updateToolUI();
   if (t === 'picker') prefs.prevTool = prefs.tool;
   prefs.toolSizes[prefs.tool] = prefs.size;
@@ -1900,14 +1977,17 @@ function setupLayerUI() {
   $('#layerOp').onchange = () => { redrawThumbs(); buildLayerList(); scheduleSave(); };
 }
 
-const shapeName = () => ({ line: 'Çizgi', rect: 'Dikdörtgen', ellipse: 'Elips' })[prefs.shape];
+const shapeName = () => ({ line: 'Çizgi', rect: 'Dikdörtgen', ellipse: 'Elips', poly: 'Çokgen' })[prefs.shape];
 function updateShapeUI() {
   setSeg($('#shapeSeg'), prefs.shape);
-  const ln = prefs.shape === 'line';
+  const ln = prefs.shape === 'line', pl = prefs.shape === 'poly';
   $('#shapeFill').checked = prefs.shapeFill; $('#shapeFillRow').hidden = ln;
-  $('#shapeKeep').checked = prefs.shapeKeep; $('#shapeKeepRow').hidden = ln;
-  $('#shapeCenter').checked = prefs.shapeCenter;
-  $('#shapeSnap').checked = prefs.shapeSnap; $('#shapeSnapRow').hidden = !ln;
+  $('#shapeKeep').checked = prefs.shapeKeep; $('#shapeKeepRow').hidden = ln || pl;
+  $('#shapeCenter').checked = prefs.shapeCenter; $('#shapeCenterRow').hidden = pl;
+  $('#shapeSnap').checked = prefs.shapeSnap; $('#shapeSnapRow').hidden = !(ln || pl);
+  $('#shapeHint').textContent = pl
+    ? 'Köşelere tek tek dokun (sürükleyerek köşeyi kaydırabilirsin). Bitirmek için ilk noktaya dokun, son noktaya çift dokun ya da Enter. Geri al = son köşeyi sil, Esc = iptal.'
+    : 'Sürükleyerek çiz. Kalınlık soldaki kaydırıcıdan, renk renk düğmesinden. Klavyede Shift = kare/daire/açı, Alt = merkezden.';
   $('#btnShape').innerHTML = icon(prefs.shape);
 }
 function setupShapeUI() {
@@ -1917,7 +1997,7 @@ function setupShapeUI() {
     if (prefs.tool === 'shape') openPopover($('#popShape'), btn, 'right');
     else setTool('shape');
   };
-  $('#shapeSeg').addEventListener('change', e => { prefs.shape = getSeg(e.currentTarget); savePrefs(); updateShapeUI(); });
+  $('#shapeSeg').addEventListener('change', e => { polyFinish(); prefs.shape = getSeg(e.currentTarget); savePrefs(); updateShapeUI(); });
   for (const [id, key] of [['#shapeFill', 'shapeFill'], ['#shapeKeep', 'shapeKeep'], ['#shapeCenter', 'shapeCenter'], ['#shapeSnap', 'shapeSnap']])
     $(id).onchange = e => { prefs[key] = e.target.checked; savePrefs(); };
 }
@@ -2056,6 +2136,7 @@ function bindUI() {
 
 let spaceDown = false, shiftDown = false, altDown = false;
 const trackMods = e => { shiftDown = e.shiftKey; altDown = e.altKey; if (stroke && stroke.tool === 'shape') renderShape(stroke); };
+// (çokgende Shift bir sonraki köşeyi 15°'ye yaslar)
 document.addEventListener('keydown', trackMods, true);
 document.addEventListener('keyup', trackMods, true);
 window.addEventListener('blur', () => { shiftDown = altDown = false; });
@@ -2071,7 +2152,10 @@ document.addEventListener('keydown', e => {
   else if (k === 'g' || k === 'f') setTool('fill');
   else if (k === 'i') setTool('picker');
   else if (k === 'l') { buildLayerList(); openPopover($('#popLayers'), $('#btnLayers'), 'down'); }
-  else if (k === 'u') { if (prefs.tool === 'shape') { const o = ['line', 'rect', 'ellipse']; prefs.shape = o[(o.indexOf(prefs.shape) + 1) % 3]; savePrefs(); updateShapeUI(); toast(shapeName(), 900); } else setTool('shape'); }
+  else if (k === 'u') { if (prefs.tool === 'shape') { polyFinish(); const o = ['line', 'rect', 'ellipse', 'poly']; prefs.shape = o[(o.indexOf(prefs.shape) + 1) % 4]; savePrefs(); updateShapeUI(); toast(shapeName(), 900); } else setTool('shape'); }
+  else if (poly && k === 'enter') { e.preventDefault(); polyFinish(); }
+  else if (poly && k === 'escape') polyCancel();
+  else if (poly && k === 'backspace') { e.preventDefault(); polyBack(); }
   else if (k === 'n') addFrame();
   else if (k === 'd') dupFrame();
   else if (k === 'o') $('#btnOnion').click();
