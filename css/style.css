@@ -121,7 +121,7 @@ h2 { font-size: 20px; margin: 0 0 14px; }
 .toolbar {
   width: calc(72px + var(--sal)); padding: 10px 0 10px var(--sal); flex: none;
   background: var(--panel); border-right: 1px solid var(--line);
-  display: flex; flex-direction: column; align-items: center; gap: 6px; overflow-y: auto;
+  display: flex; flex-direction: column; align-items: center; gap: 6px; overflow-y: auto; scrollbar-width: none;
 }
 .tool {
   width: 52px; height: 52px; border-radius: 14px; display: flex; align-items: center; justify-content: center;
@@ -133,6 +133,32 @@ h2 { font-size: 20px; margin: 0 0 14px; }
 .sep-h { width: 36px; height: 1px; background: var(--panel3); margin: 4px 0; flex: none; }
 .size-btn i { display: block; background: var(--text); border-radius: 50%; }
 .size-btn small { font-size: 11px; margin-top: 3px; color: var(--mute); }
+/* dikey kalınlık kaydırıcısı: yukarı = kalın */
+.size-slider {
+  position: relative; width: 52px; flex: 1 1 200px; min-height: 120px; max-height: 260px;
+  display: flex; justify-content: center; padding: 10px 0; touch-action: none; cursor: ns-resize;
+}
+.ss-track { position: relative; width: 30px; height: 100%; }
+.ss-wedge { /* aşağıda ince, yukarıda kalın kama */
+  position: absolute; inset: 0 8px;
+  background: linear-gradient(to top, #2a2a36, #444456);
+  clip-path: polygon(35% 100%, 65% 100%, 100% 0, 0 0);
+}
+.ss-fill { position: absolute; left: 0; right: 0; bottom: 0; background: var(--acc); }
+.ss-thumb {
+  position: absolute; left: 50%; width: 30px; height: 12px; border-radius: 6px; transform: translate(-50%, 50%);
+  background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.5);
+}
+.size-slider.drag .ss-thumb { background: var(--acc2); }
+
+#sizeGhost {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); pointer-events: none;
+  display: none; flex-direction: column; align-items: center; gap: 10px;
+}
+#sizeGhost.show { display: flex; }
+#sizeGhost i { display: block; border-radius: 50%; box-shadow: 0 0 0 2px #fff, 0 0 0 3px rgba(0,0,0,.4); }
+#sizeGhost span { background: rgba(0,0,0,.6); color: #fff; padding: 3px 10px; border-radius: 10px; font-weight: 700; font-variant-numeric: tabular-nums; }
+
 .color-btn i { width: 32px; height: 32px; border-radius: 50%; border: 3px solid #fff3; display: block; }
 
 #viewport {
@@ -280,3 +306,4 @@ video.export-preview { max-height: 50vh; }
   .tl-btns { grid-template-columns: repeat(3, 40px); }
   .tl-btns .ib { width: 40px; }
 }
+.toolbar::-webkit-scrollbar { display: none; }

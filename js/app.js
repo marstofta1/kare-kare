@@ -1310,6 +1310,9 @@ function updateToolUI() {
   pv.style.background = prefs.color;
   pv.style.opacity = prefs.opacity;
   $('#sizeRange').value = prefs.size;
+  const t = sizeToT(prefs.size);
+  $('#ssFill').style.height = t * 100 + '%';
+  $('#ssThumb').style.bottom = t * 100 + '%';
   $('#opRange').value = Math.round(prefs.opacity * 100);
   $('#opLbl').textContent = Math.round(prefs.opacity * 100) + '%';
   $('#pressChk').checked = prefs.pressure;
@@ -1326,6 +1329,51 @@ function updateToolUI() {
   $$('#palette button').forEach(b => b.classList.toggle('on', b.dataset.c === prefs.color));
   updateCursorSize();
 }
+// ---------- dikey kalınlık kaydırıcısı ----------
+// Kare kök eşleme: alt kısımda ince fırçalar için hassas ayar, üstte hızlıca kalınlaşır.
+const SIZE_MAX = 150;
+const sizeToT = s => Math.sqrt((clamp(s, 1, SIZE_MAX) - 1) / (SIZE_MAX - 1));
+const tToSize = t => Math.round(1 + (SIZE_MAX - 1) * t * t);
+
+function setupSizeSlider() {
+  const sl = $('#sizeSlider'), track = $('.ss-track', sl), ghost = $('#sizeGhost');
+  let drag = null;
+  const apply = e => {
+    const r = track.getBoundingClientRect();
+    const t = clamp((r.bottom - e.clientY) / r.height, 0, 1);
+    prefs.size = tToSize(t);
+    updateToolUI();
+    showGhost();
+  };
+  sl.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    closePopovers();
+    drag = e.pointerId;
+    sl.setPointerCapture(e.pointerId);
+    sl.classList.add('drag');
+    apply(e);
+  });
+  sl.addEventListener('pointermove', e => { if (drag === e.pointerId) apply(e); });
+  const end = e => {
+    if (drag !== e.pointerId) return;
+    drag = null; sl.classList.remove('drag');
+    ghost.classList.remove('show');
+    savePrefs();
+  };
+  sl.addEventListener('pointerup', end);
+  sl.addEventListener('pointercancel', end);
+}
+// kaydırırken tuvalin ortasında gerçek boyutta fırça önizlemesi
+function showGhost() {
+  const g = $('#sizeGhost'), i = $('i', g);
+  const d = Math.max(2, prefs.size * view.bs * view.z);
+  i.style.width = i.style.height = d + 'px';
+  i.style.background = prefs.tool === 'smudge' ? 'radial-gradient(circle, #e5484d, #3e63dd)' : prefs.tool === 'eraser' ? 'rgba(255,255,255,.85)' : prefs.color;
+  i.style.opacity = prefs.tool === 'brush' ? prefs.opacity : 1;
+  $('span', g).textContent = prefs.size + ' px';
+  g.classList.add('show');
+}
+
 // her araç kendi kalınlığını hatırlar
 function setTool(t) {
   if (t === prefs.tool) return updateToolUI();
@@ -1477,7 +1525,7 @@ viewport.addEventListener('pointerdown', () => { spaceTap = false; }, true);
 // ============================================================
 async function init() {
   fillIcons();
-  buildPalette(); buildRecent();
+  buildPalette(); buildRecent(); setupSizeSlider();
   bindUI();
   updateToolUI(); updatePenBtn(); updateOnionUI();
   try {

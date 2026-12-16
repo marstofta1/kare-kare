@@ -61,7 +61,10 @@
       <button class="tool" data-tool="smudge" data-ic="smudge" title="Karıştırıcı (M)"></button>
       <button class="tool" data-tool="eraser" data-ic="eraser" title="Silgi (E)"></button>
       <div class="sep-h"></div>
-      <button class="tool size-btn" id="btnSize" title="Kalınlık"><i id="sizeDot"></i><small id="sizeLbl">8</small></button>
+      <button class="tool size-btn" id="btnSize" title="Kalınlık ayarları"><i id="sizeDot"></i><small id="sizeLbl">8</small></button>
+      <div class="size-slider" id="sizeSlider" title="Kalınlık: yukarı kalın, aşağı ince">
+        <div class="ss-track"><div class="ss-wedge"><div class="ss-fill" id="ssFill"></div></div><div class="ss-thumb" id="ssThumb"></div></div>
+      </div>
       <button class="tool color-btn" id="btnColor" title="Renk"><i id="colorDot"></i></button>
       <div class="sep-h"></div>
       <button class="tool" id="btnPenOnly" data-ic="pencil" title="Sadece Apple Pencil ile çiz"></button>
@@ -77,6 +80,7 @@
         <canvas id="playCanvas"></canvas>
       </div>
       <div id="cursorRing"></div>
+      <div id="sizeGhost"><i></i><span></span></div>
       <div id="frameBadge">Kare 1 / 1</div>
     </main>
   </div>
