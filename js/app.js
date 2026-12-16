@@ -37,6 +37,12 @@ const ICONS = {
   video: '<rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5l6-3.5v10l-6-3.5"/>',
   brush: '<path d="M18.5 2.5a2.1 2.1 0 013 3L10 17l-4 1 1-4z"/><path d="M15 6l3 3"/><path d="M3 21c2 0 3-1 3-3"/>',
   eyedrop: '<path d="M14.5 4.5l5 5"/><path d="M17.5 2.5a2.1 2.1 0 013 3l-2 2-3-3z"/><path d="M15.5 7.5L6 17l-1 3 3-1 9.5-9.5"/>',
+  layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+  up: '<path d="M6 15l6-6 6 6"/>',
+  down: '<path d="M6 9l6 6 6-6"/>',
+  merge: '<path d="M12 3v10M8 9l4 4 4-4"/><path d="M4 15l8 5 8-5"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeoff: '<path d="M3 3l18 18"/><path d="M10.6 5.1A10 10 0 0112 5c6.5 0 10 7 10 7a17 17 0 01-3 3.9M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 004.4-1"/>',
   shape: '<rect x="3" y="3" width="11" height="11" rx="1.5"/><circle cx="15.5" cy="15.5" r="5.5"/>',
   line: '<path d="M5 19L19 5"/><circle cx="5" cy="19" r="1.5" fill="currentColor"/><circle cx="19" cy="5" r="1.5" fill="currentColor"/>',
   rect: '<rect x="4" y="6" width="16" height="12" rx="1"/>',
@@ -116,7 +122,7 @@ async function decodeImage(buf, type = 'image/png') {
 const prefs = Object.assign({
   tool: 'brush', color: '#000000', size: 8, opacity: 1, pressure: true,
   recent: [], onion: true, onionPrev: 1, onionNext: false, onionOp: 0.2, pencilOnly: false,
-  smudge: 0.6, smudgeSoft: 0, smudgeKeep: true, fillTol: 40, stab: 0.3, prevTool: 'brush', shape: 'line', shapeFill: false, shapeKeep: false, shapeCenter: false, shapeSnap: true,
+  smudge: 0.6, smudgeSoft: 0, smudgeKeep: true, fillTol: 40, stab: 0.3, prevTool: 'brush', fillAll: true, shape: 'line', shapeFill: false, shapeKeep: false, shapeCenter: false, shapeSnap: true,
   toolSizes: { brush: 8, eraser: 30, smudge: 60, shape: 5 },
 }, JSON.parse(localStorage.getItem('kk-prefs') || '{}'));
 // eski sürümden kalan koyu hologram ayarını yeni şeffaf varsayılana çek
@@ -126,8 +132,8 @@ if (prefs.v < 3) { prefs.pencilOnly = false; prefs.v = 3; localStorage.setItem('
 const savePrefs = () => localStorage.setItem('kk-prefs', JSON.stringify(prefs));
 
 const S = {
-  project: null,          // { id, name, w, h, fps, bg, scenes:[{id,name,frames:[frameId]}], thumb, created, updated }
-  frames: new Map(),      // frameId -> { id, bitmap, dirty }
+  project: null,          // { id, name, w, h, fps, bg, scenes:[{id,name,frames:[frameId],layers:[{id,name,visible,opacity}],activeLayer}], thumb, created, updated }
+  cels: new Map(),        // celKey(frameId, layerId) -> { key, bitmap, dirty }  (bir karedeki bir katmanın çizimi)
   sceneIdx: 0,
   frameIdx: 0,
   playing: false,
@@ -138,7 +144,52 @@ let pendingDeletes = [];
 
 const scene = () => S.project.scenes[S.sceneIdx];
 const curId = () => scene().frames[S.frameIdx];
-const curFrame = () => S.frames.get(curId());
+// ---------- Katman yardımcıları ----------
+// Eski (tek katmanlı) projelerle uyum: ilk katmanın kimliği 'base' ve onun hücre anahtarı doğrudan kare kimliğidir.
+const LAYER0 = 'base';
+const celKey = (fid, lid) => lid === LAYER0 ? fid : fid + '|' + lid;
+const newLayer = (name, id = uid()) => ({ id, name, visible: true, opacity: 1 });
+const layerIdx = (sc = scene()) => Math.max(0, sc.layers.findIndex(l => l.id === sc.activeLayer));
+const layer = () => scene().layers[layerIdx()];
+const curKey = () => celKey(curId(), scene().activeLayer);
+const allKeys = sc => sc.frames.flatMap(f => sc.layers.map(l => celKey(f, l.id)));
+function ensureLayers(p) {
+  for (const sc of p.scenes) {
+    if (!sc.layers || !sc.layers.length) sc.layers = [newLayer('Katman 1', LAYER0)];
+    if (!sc.layers.some(l => l.id === sc.activeLayer)) sc.activeLayer = sc.layers[sc.layers.length - 1].id;
+  }
+}
+function setCel(key, bitmap) {
+  let c = S.cels.get(key);
+  if (!c) { c = { key, bitmap: null, dirty: true }; S.cels.set(key, c); }
+  else if (c.bitmap && c.bitmap !== bitmap && c.bitmap.close) c.bitmap.close();
+  c.bitmap = bitmap; c.dirty = true;
+  return c;
+}
+function dropCel(key) {
+  const c = S.cels.get(key);
+  if (c && c.bitmap && c.bitmap.close) c.bitmap.close();
+  S.cels.delete(key);
+  hist.u.delete(key); hist.r.delete(key);
+  hist.order = hist.order.filter(x => x !== key);
+  pendingDeletes.push(key);
+}
+// Bir karenin görünür katmanlarını alttan üste çizer (from..to aralığı)
+function drawComposite(ctx, sc, fid, w, h, from = 0, to = sc.layers.length) {
+  for (let i = from; i < to; i++) {
+    const L = sc.layers[i];
+    if (!L.visible) continue;
+    const c = S.cels.get(celKey(fid, L.id));
+    if (c && c.bitmap) { ctx.globalAlpha = L.opacity; ctx.drawImage(c.bitmap, 0, 0, w, h); }
+  }
+  ctx.globalAlpha = 1;
+}
+async function copyCels(srcSc, srcFid, dstFid) {
+  for (const L of srcSc.layers) {
+    const c = S.cels.get(celKey(srcFid, L.id));
+    if (c && c.bitmap) setCel(celKey(dstFid, L.id), await createImageBitmap(c.bitmap));
+  }
+}
 
 // İşlemleri sıraya koy (kare değiştirme async olduğu için yarışları önler)
 let queue = Promise.resolve();
@@ -158,6 +209,8 @@ const editCanvas = $('#editCanvas'), onionCanvas = $('#onionCanvas'),
       strokeCanvas = $('#strokeCanvas'), playCanvas = $('#playCanvas');
 // willReadFrequently: karıştırıcı ve geri al sık sık piksel okuduğu için kanvası CPU'da tutar (iPad'de çok daha hızlı)
 const ectx = editCanvas.getContext('2d', { willReadFrequently: true });
+const belowCanvas = $('#belowCanvas'), aboveCanvas = $('#aboveCanvas');
+const bctx = belowCanvas.getContext('2d'), actx = aboveCanvas.getContext('2d');
 const octx = onionCanvas.getContext('2d');
 const sctx = strokeCanvas.getContext('2d');
 const pctx = playCanvas.getContext('2d');
@@ -165,7 +218,7 @@ const tmpCanvas = document.createElement('canvas');
 const tctx = tmpCanvas.getContext('2d');
 
 function setupCanvases() {
-  for (const c of [editCanvas, onionCanvas, strokeCanvas, playCanvas, tmpCanvas]) { c.width = W; c.height = H; }
+  for (const c of [editCanvas, onionCanvas, strokeCanvas, playCanvas, tmpCanvas, belowCanvas, aboveCanvas]) { c.width = W; c.height = H; }
   stage.style.background = S.project.bg;
   resetView();
 }
@@ -230,7 +283,8 @@ async function renderMenu() {
     mk('copy', 'Çoğalt', () => duplicateProject(p));
     mk('trash', 'Sil', async () => {
       if (await confirmBox(`"${p.name}" silinsin mi? Bu işlem geri alınamaz.`, 'Sil')) {
-        await dbDel('frames', p.scenes.flatMap(s => s.frames));
+        ensureLayers(p);
+        await dbDel('frames', p.scenes.flatMap(allKeys));
         await dbDel('projects', p.id);
         renderMenu();
       }
@@ -245,13 +299,16 @@ async function duplicateProject(p) {
   loading(true, 'Çoğaltılıyor…');
   try {
     const np = JSON.parse(JSON.stringify(p));
+    ensureLayers(np);
     np.id = uid(); np.name = p.name + ' (kopya)'; np.created = np.updated = Date.now();
     for (const sc of np.scenes) {
       sc.id = uid();
       for (let i = 0; i < sc.frames.length; i++) {
-        const rec = await dbGet('frames', sc.frames[i]);
         const nid = uid();
-        await dbPut('frames', { id: nid, pid: np.id, type: rec ? rec.type : 'image/png', buf: rec ? rec.buf : new ArrayBuffer(0) });
+        for (const L of sc.layers) {
+          const rec = await dbGet('frames', celKey(sc.frames[i], L.id));
+          if (rec) await dbPut('frames', { id: celKey(nid, L.id), pid: np.id, type: rec.type, buf: rec.buf });
+        }
         sc.frames[i] = nid;
       }
     }
@@ -292,7 +349,7 @@ async function newProjectDialog() {
   const p = {
     id: uid(), name: $('#npName', body).value.trim() || 'Animasyon', w, h,
     fps: +$('#npFps', body).value, bg: $('#npBg .on', body).dataset.v,
-    scenes: [{ id: uid(), name: 'Sahne 1', frames: [firstFrame] }],
+    scenes: [{ id: uid(), name: 'Sahne 1', frames: [firstFrame], layers: [newLayer('Katman 1', LAYER0)], activeLayer: LAYER0 }],
     thumb: null, created: Date.now(), updated: Date.now(),
   };
   await dbPut('frames', { id: firstFrame, pid: p.id, type: 'image/png', buf: new ArrayBuffer(0) });
@@ -308,17 +365,16 @@ async function openProject(id) {
   try {
     const p = await dbGet('projects', id);
     if (!p) throw new Error('Proje bulunamadı');
-    S.project = p; S.frames.clear(); thumbs.clear(); resetHistory();
+    ensureLayers(p);
+    S.project = p; S.cels.clear(); thumbs.clear(); resetHistory();
     pendingDeletes = [];
     W = p.w; H = p.h;
-    const ids = p.scenes.flatMap(s => s.frames);
+    const keys = p.scenes.flatMap(allKeys);
     let n = 0;
-    for (const fid of ids) {
-      const rec = await dbGet('frames', fid);
-      let bmp = null;
-      if (rec && rec.buf && rec.buf.byteLength) bmp = await decodeImage(rec.buf, rec.type);
-      S.frames.set(fid, { id: fid, bitmap: bmp, dirty: false });
-      if (++n % 10 === 0) $('#loadingTxt').textContent = `Kareler yükleniyor… ${n}/${ids.length}`;
+    for (const key of keys) {
+      const rec = await dbGet('frames', key);
+      if (rec && rec.buf && rec.buf.byteLength) S.cels.set(key, { key, bitmap: await decodeImage(rec.buf, rec.type), dirty: false });
+      if (++n % 10 === 0) $('#loadingTxt').textContent = `Kareler yükleniyor… ${n}/${keys.length}`;
     }
     S.sceneIdx = 0; S.frameIdx = 0; S.editDirty = false;
     $('#projName').textContent = p.name;
@@ -335,7 +391,7 @@ async function closeProject() {
   if (S.playing) stopPlay();
   await serial(commitEdit);
   await saveProject();
-  S.project = null; S.frames.clear(); thumbs.clear(); resetHistory();
+  S.project = null; S.cels.clear(); thumbs.clear(); resetHistory();
   showScreen('menu');
   renderMenu();
 }
@@ -362,11 +418,11 @@ async function saveProject() {
   if (saving) { saveAgain = true; return; }
   saving = true;
   try {
-    for (const f of [...S.frames.values()]) {
-      if (!f.dirty) continue;
-      f.dirty = false;
-      const buf = f.bitmap ? await bitmapToBuf(f.bitmap) : new ArrayBuffer(0);
-      await dbPut('frames', { id: f.id, pid: p.id, type: 'image/png', buf });
+    for (const c of [...S.cels.values()]) {
+      if (!c.dirty) continue;
+      c.dirty = false;
+      const buf = c.bitmap ? await bitmapToBuf(c.bitmap) : new ArrayBuffer(0);
+      await dbPut('frames', { id: c.key, pid: p.id, type: 'image/png', buf });
     }
     if (pendingDeletes.length) { const d = pendingDeletes; pendingDeletes = []; await dbDel('frames', d); }
     p.updated = Date.now();
@@ -382,12 +438,11 @@ async function saveProject() {
 
 function makeCover() {
   const p = S.project;
-  const f = S.frames.get(p.scenes[0].frames[0]);
   const c = document.createElement('canvas');
   c.width = 360; c.height = Math.round(360 * H / W);
   const x = c.getContext('2d');
   x.fillStyle = p.bg; x.fillRect(0, 0, c.width, c.height);
-  if (f && f.bitmap) x.drawImage(f.bitmap, 0, 0, c.width, c.height);
+  drawComposite(x, p.scenes[0], p.scenes[0].frames[0], c.width, c.height);
   return c.toDataURL('image/jpeg', 0.8);
 }
 
@@ -400,35 +455,34 @@ window.addEventListener('pagehide', () => { if (S.project) saveProject(); });
 //  Kare yönetimi
 // ============================================================
 async function commitEdit() {
-  const f = curFrame();
-  if (!f || !S.editDirty) return;
+  if (!S.project || !S.editDirty) return;
   S.editDirty = false;
-  const bmp = await createImageBitmap(editCanvas);
-  if (f.bitmap && f.bitmap.close) f.bitmap.close();
-  f.bitmap = bmp; f.dirty = true;
-  drawThumb(f.id);
+  const fid = curId();
+  setCel(curKey(), await createImageBitmap(editCanvas));
+  drawThumb(fid);
+  if ($('#popLayers').classList.contains('open')) buildLayerList();
   scheduleSave();
 }
 
+// Aktif katmanın çizimini düzenleme tuvaline yükler; alttaki/üstteki katmanları ayrı tuvallere çizer.
 function loadEdit() {
   ectx.clearRect(0, 0, W, H);
-  const f = curFrame();
-  if (f && f.bitmap) ectx.drawImage(f.bitmap, 0, 0);
+  const c = S.cels.get(curKey());
+  if (c && c.bitmap) ectx.drawImage(c.bitmap, 0, 0);
+  renderLayers();
+}
+function renderLayers() {
+  const sc = scene(), i = layerIdx(sc), fid = curId(), L = sc.layers[i];
+  bctx.clearRect(0, 0, W, H); drawComposite(bctx, sc, fid, W, H, 0, i);
+  actx.clearRect(0, 0, W, H); drawComposite(actx, sc, fid, W, H, i + 1);
+  editCanvas.style.opacity = L.visible ? L.opacity : 0;
+  $('#layerName').textContent = L.name;
 }
 
-function newFrame(bitmap = null) {
-  const f = { id: uid(), bitmap, dirty: true };
-  S.frames.set(f.id, f);
-  return f;
-}
-function dropFrame(id) {
-  const f = S.frames.get(id);
-  if (f && f.bitmap && f.bitmap.close) f.bitmap.close();
-  S.frames.delete(id);
-  thumbs.delete(id);
-  hist.u.delete(id); hist.r.delete(id);
-  hist.order = hist.order.filter(x => x !== id);
-  pendingDeletes.push(id);
+function newFrameId() { return uid(); }
+function dropFrame(fid, sc = scene()) {
+  sc.layers.forEach(L => dropCel(celKey(fid, L.id)));
+  thumbs.delete(fid);
 }
 
 function refreshAll() {
@@ -449,8 +503,7 @@ function addFrame() {
   serial(async () => {
     if (S.playing) stopPlay();
     await commitEdit();
-    const f = newFrame();
-    scene().frames.splice(S.frameIdx + 1, 0, f.id);
+    scene().frames.splice(S.frameIdx + 1, 0, newFrameId());
     S.frameIdx++;
     loadEdit(); refreshAll(); scheduleSave();
   });
@@ -460,9 +513,9 @@ function dupFrame() {
   serial(async () => {
     if (S.playing) stopPlay();
     await commitEdit();
-    const src = curFrame();
-    const f = newFrame(src.bitmap ? await createImageBitmap(src.bitmap) : null);
-    scene().frames.splice(S.frameIdx + 1, 0, f.id);
+    const nid = newFrameId();
+    await copyCels(scene(), curId(), nid);
+    scene().frames.splice(S.frameIdx + 1, 0, nid);
     S.frameIdx++;
     loadEdit(); refreshAll(); scheduleSave();
     toast('Kare çoğaltıldı');
@@ -496,11 +549,11 @@ function moveFrame(dir) {
 
 function clearFrame() {
   if (stroke || S.playing) return;
-  pushUndo(curId(), ectx.getImageData(0, 0, W, H));
+  pushUndo(curKey(), ectx.getImageData(0, 0, W, H));
   ectx.clearRect(0, 0, W, H);
   S.editDirty = true;
   serial(commitEdit);
-  toast('Kare temizlendi (geri alınabilir)');
+  toast(scene().layers.length > 1 ? `"${layer().name}" bu karede temizlendi (geri alınabilir)` : 'Kare temizlendi (geri alınabilir)');
 }
 
 // ============================================================
@@ -524,14 +577,16 @@ function renderOnion() {
   onionCanvas.style.opacity = prefs.onionOp;
   $('#btnOnion').classList.toggle('on', prefs.onion);
   if (!S.project || !prefs.onion) { markOnionThumbs(); return; }
-  const fr = scene().frames;
+  // hologram aktif katmanın önceki/sonraki karelerini gösterir (arka plan katmanı tüm ekranı boyamasın diye)
+  const fr = scene().frames, lid = scene().activeLayer;
+  const celOf = i => { const c = fr[i] && S.cels.get(celKey(fr[i], lid)); return c && c.bitmap; };
   for (let k = prefs.onionPrev; k >= 1; k--) {
-    const f = S.frames.get(fr[S.frameIdx - k]);
-    if (f && f.bitmap) tintInto(f.bitmap, HOLO_PREV, 1 - (k - 1) * 0.4);
+    const b = celOf(S.frameIdx - k);
+    if (b) tintInto(b, HOLO_PREV, 1 - (k - 1) * 0.4);
   }
   if (prefs.onionNext) {
-    const f = S.frames.get(fr[S.frameIdx + 1]);
-    if (f && f.bitmap) tintInto(f.bitmap, HOLO_NEXT, 0.7);
+    const b = celOf(S.frameIdx + 1);
+    if (b) tintInto(b, HOLO_NEXT, 0.7);
   }
   markOnionThumbs();
 }
@@ -556,8 +611,7 @@ function drawThumb(id) {
   const c = thumbs.get(id); if (!c) return;
   const x = c.getContext('2d');
   x.fillStyle = S.project.bg; x.fillRect(0, 0, c.width, c.height);
-  const f = S.frames.get(id);
-  if (f && f.bitmap) x.drawImage(f.bitmap, 0, 0, c.width, c.height);
+  drawComposite(x, S.project.scenes.find(sc => sc.frames.includes(id)) || scene(), id, c.width, c.height);
 }
 
 function buildTimeline() {
@@ -635,8 +689,10 @@ function addScene() {
   serial(async () => {
     if (S.playing) stopPlay();
     await commitEdit();
-    const f = newFrame();
-    const sc = { id: uid(), name: `Sahne ${S.project.scenes.length + 1}`, frames: [f.id] };
+    // yeni sahne mevcut sahnenin katman düzenini (boş olarak) devralır
+    const cur = scene();
+    const sc = { id: uid(), name: `Sahne ${S.project.scenes.length + 1}`, frames: [newFrameId()],
+      layers: cur.layers.map(L => ({ ...L })), activeLayer: cur.activeLayer };
     S.project.scenes.splice(S.sceneIdx + 1, 0, sc);
     S.sceneIdx++; S.frameIdx = 0;
     loadEdit(); refreshAll(); scheduleSave();
@@ -653,10 +709,11 @@ function dupScene(i) {
   serial(async () => {
     await commitEdit();
     const src = S.project.scenes[i];
-    const sc = { id: uid(), name: src.name + ' (kopya)', frames: [] };
+    const sc = { id: uid(), name: src.name + ' (kopya)', frames: [], layers: src.layers.map(L => ({ ...L })), activeLayer: src.activeLayer };
     for (const fid of src.frames) {
-      const f = S.frames.get(fid);
-      sc.frames.push(newFrame(f && f.bitmap ? await createImageBitmap(f.bitmap) : null).id);
+      const nid = newFrameId();
+      await copyCels(src, fid, nid);
+      sc.frames.push(nid);
     }
     S.project.scenes.splice(i + 1, 0, sc);
     if (i < S.sceneIdx) S.sceneIdx++;
@@ -673,7 +730,7 @@ async function deleteScene(i) {
     await commitEdit();
     const wasCurrent = i === S.sceneIdx;
     S.project.scenes.splice(i, 1);
-    sc.frames.forEach(id => dropFrame(id));
+    sc.frames.forEach(id => dropFrame(id, sc));
     if (i < S.sceneIdx) S.sceneIdx--;
     S.sceneIdx = Math.min(S.sceneIdx, S.project.scenes.length - 1);
     if (wasCurrent) { S.editDirty = false; S.frameIdx = 0; }
@@ -706,7 +763,7 @@ function pushUndo(fid, img, keepRedo = false) {
 }
 function undo() {
   if (stroke || S.playing || !S.project) return;
-  const fid = curId(), a = hist.u.get(fid);
+  const fid = curKey(), a = hist.u.get(fid);
   if (!a || !a.length) return toast('Geri alınacak bir şey yok', 1200);
   arr(hist.r, fid).push(ectx.getImageData(0, 0, W, H));
   ectx.putImageData(a.pop(), 0, 0);
@@ -716,7 +773,7 @@ function undo() {
 }
 function redo() {
   if (stroke || S.playing || !S.project) return;
-  const fid = curId(), a = hist.r.get(fid);
+  const fid = curKey(), a = hist.r.get(fid);
   if (!a || !a.length) return;
   pushUndo(fid, ectx.getImageData(0, 0, W, H), true);
   ectx.putImageData(a.pop(), 0, 0);
@@ -725,7 +782,7 @@ function redo() {
 }
 function updateUndoBtns() {
   if (!S.project) return;
-  const fid = curId();
+  const fid = curKey();
   $('#btnUndo').disabled = !(hist.u.get(fid) || []).length;
   $('#btnRedo').disabled = !(hist.r.get(fid) || []).length;
 }
@@ -853,18 +910,20 @@ function floodFill(px, py) {
   if (x0 < 0 || y0 < 0 || x0 >= W || y0 >= H) return false;
   const img = ectx.getImageData(0, 0, W, H), d = img.data;
   const N = W * H;
+  // "Tüm katmanlara bak": sınırı görünen birleşik resimden bul, ama yalnızca aktif katmanı boya
+  const sd = prefs.fillAll && scene().layers.length > 1 ? compositeImage().data : d;
   // karşılaştırma önceden çarpılmış renkle: tüm saydam pikseller aynı sayılır
   const pm = new Uint8ClampedArray(N * 4);
   for (let i = 0, j = 0; i < N; i++, j += 4) {
-    const a = d[j + 3];
-    pm[j] = d[j] * a / 255; pm[j + 1] = d[j + 1] * a / 255; pm[j + 2] = d[j + 2] * a / 255; pm[j + 3] = a;
+    const a = sd[j + 3];
+    pm[j] = sd[j] * a / 255; pm[j + 1] = sd[j + 1] * a / 255; pm[j + 2] = sd[j + 2] * a / 255; pm[j + 3] = a;
   }
   const s = (y0 * W + x0) * 4;
   const sr = pm[s], sg = pm[s + 1], sb = pm[s + 2], sa = pm[s + 3];
   const tol = prefs.fillTol;
   const fc = hexToRgb(prefs.color), fa = prefs.opacity;
   // zaten aynı renkse bir şey yapma
-  if (sa === 255 && Math.abs(d[s] - fc[0]) <= 2 && Math.abs(d[s + 1] - fc[1]) <= 2 && Math.abs(d[s + 2] - fc[2]) <= 2 && fa >= 1) return false;
+  if (sa === 255 && Math.abs(sd[s] - fc[0]) <= 2 && Math.abs(sd[s + 1] - fc[1]) <= 2 && Math.abs(sd[s + 2] - fc[2]) <= 2 && fa >= 1) return false;
 
   const match = i => {
     const j = i * 4;
@@ -928,13 +987,33 @@ function floodFill(px, py) {
   ectx.putImageData(img, 0, 0);
   return true;
 }
+// görünen birleşik resim (alt katmanlar + aktif katman + üst katmanlar), arka plan hariç
+function compositeImage() {
+  const L = layer();
+  tctx.globalCompositeOperation = 'source-over';
+  tctx.clearRect(0, 0, W, H);
+  tctx.drawImage(belowCanvas, 0, 0);
+  tctx.globalAlpha = L.visible ? L.opacity : 0; tctx.drawImage(editCanvas, 0, 0); tctx.globalAlpha = 1;
+  tctx.drawImage(aboveCanvas, 0, 0);
+  return tctx.getImageData(0, 0, W, H);
+}
+const px1 = document.createElement('canvas'); px1.width = px1.height = 1;
+const px1ctx = px1.getContext('2d', { willReadFrequently: true });
+function compositePixel(x, y) {
+  const L = layer();
+  px1ctx.clearRect(0, 0, 1, 1);
+  px1ctx.drawImage(belowCanvas, x, y, 1, 1, 0, 0, 1, 1);
+  px1ctx.globalAlpha = L.visible ? L.opacity : 0; px1ctx.drawImage(editCanvas, x, y, 1, 1, 0, 0, 1, 1); px1ctx.globalAlpha = 1;
+  px1ctx.drawImage(aboveCanvas, x, y, 1, 1, 0, 0, 1, 1);
+  return px1ctx.getImageData(0, 0, 1, 1).data;
+}
 function hexToRgb(h) { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
 
 function doFill(e) {
   const p = canvasPoint(e);
   const before = ectx.getImageData(0, 0, W, H);
   if (!floodFill(p.x, p.y)) return;
-  pushUndo(curId(), before);
+  pushUndo(curKey(), before);
   S.editDirty = true;
   serial(commitEdit);
 }
@@ -943,7 +1022,7 @@ function doFill(e) {
 function pickAt(st, p) {
   const x = Math.floor(p.x), y = Math.floor(p.y);
   if (x < 0 || y < 0 || x >= W || y >= H) return;
-  const d = ectx.getImageData(x, y, 1, 1).data, a = d[3] / 255;
+  const d = compositePixel(x, y), a = d[3] / 255;
   const bg = hexToRgb(S.project.bg);
   const c = [0, 1, 2].map(i => Math.round(d[i] * a + bg[i] * (1 - a)));
   st.color = rgbHex(c[0], c[1], c[2]);
@@ -1001,11 +1080,12 @@ function renderShape(st) {
 }
 
 function beginStroke(e) {
+  if (prefs.tool !== 'picker' && !layer().visible) { toast('Bu katman gizli – önce görünür yap'); return; }
   if (prefs.tool === 'fill') { doFill(e); return; }
   if (prefs.tool === 'shape') {
     const p = canvasPoint(e);
     stroke = { id: e.pointerId, type: e.pointerType, tool: 'shape', ctx: sctx, before: ectx.getImageData(0, 0, W, H), a: p, b: p };
-    strokeCanvas.style.opacity = prefs.opacity;
+    strokeCanvas.style.opacity = prefs.opacity * layer().opacity;
     return;
   }
   if (prefs.tool === 'picker') {
@@ -1026,7 +1106,7 @@ function beginStroke(e) {
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   ctx.globalCompositeOperation = stroke.tool === 'eraser' ? 'destination-out' : 'source-over';
   ctx.strokeStyle = ctx.fillStyle = stroke.tool === 'eraser' ? '#000' : prefs.color;
-  strokeCanvas.style.opacity = prefs.opacity;
+  strokeCanvas.style.opacity = prefs.opacity * layer().opacity;
   addPoint(canvasPoint(e));
 }
 
@@ -1081,7 +1161,7 @@ function endStroke() {
     const tiny = !g || (prefs.shape === 'line' ? Math.hypot(g.x2 - g.x1, g.y2 - g.y1) < 2 : g.w < 2 && g.h < 2);
     if (!tiny) {
       ectx.save(); ectx.globalAlpha = prefs.opacity; ectx.drawImage(strokeCanvas, 0, 0); ectx.restore();
-      pushUndo(curId(), st.before);
+      pushUndo(curKey(), st.before);
       S.editDirty = true;
       serial(commitEdit);
     }
@@ -1101,7 +1181,7 @@ function endStroke() {
   // çizgi düzeltme açıksa ucu kalemin kaldırıldığı noktaya kadar tamamla
   if (st.raw && st.sp && st.tool !== 'smudge') drawPoint(st, st.raw);
   if (st.tool === 'smudge') {
-    pushUndo(curId(), st.before);
+    pushUndo(curKey(), st.before);
     stroke = null;
     S.editDirty = true;
     serial(commitEdit);
@@ -1116,7 +1196,7 @@ function endStroke() {
     ectx.save(); ectx.globalAlpha = prefs.opacity; ectx.drawImage(strokeCanvas, 0, 0); ectx.restore();
     sctx.clearRect(0, 0, W, H);
   }
-  pushUndo(curId(), st.before);
+  pushUndo(curKey(), st.before);
   stroke = null;
   S.editDirty = true;
   serial(commitEdit);
@@ -1262,8 +1342,7 @@ function startPlay() {
     const items = $$('.frame', strip);
     const show = idx => {
       pctx.clearRect(0, 0, W, H);
-      const f = S.frames.get(ids[idx]);
-      if (f && f.bitmap) pctx.drawImage(f.bitmap, 0, 0);
+      drawComposite(pctx, scene(), ids[idx], W, H);
       items.forEach((b, k) => b.classList.toggle('playhead', k === idx));
       updateBadge(idx);
     };
@@ -1370,18 +1449,18 @@ async function exportDialog() {
 
 function collectExportFrames(scope) {
   const scenes = scope === 'all' ? S.project.scenes : [scene()];
-  return scenes.flatMap(sc => sc.frames.map(id => S.frames.get(id)).filter(Boolean));
+  return scenes.flatMap(sc => sc.frames.map(fid => ({ sc, fid })));
 }
 
 async function recordVideo({ frames, fps, loops, scale }, mime, canvas, onProg, aborted) {
   const cw = Math.round(W * scale / 2) * 2, ch = Math.round(H * scale / 2) * 2; // H.264 çift boyut ister
   canvas.width = cw; canvas.height = ch;
   const x = canvas.getContext('2d');
-  const bitmaps = frames.map(f => f.bitmap);
+  const bitmaps = frames; // { sc, fid } listesi
   const draw = i => {
     x.fillStyle = S.project.bg; x.fillRect(0, 0, cw, ch);
-    const b = bitmaps[i % bitmaps.length];
-    if (b) x.drawImage(b, 0, 0, cw, ch);
+    const f = frames[i % frames.length];
+    drawComposite(x, f.sc, f.fid, cw, ch);
   };
   draw(0);
   const stream = canvas.captureStream(fps);
@@ -1548,6 +1627,7 @@ function updateToolUI() {
   $('#sizeBox').hidden = fill;
   $('#fillBox').hidden = !fill;
   $('#fillTol').value = prefs.fillTol;
+  $('#fillAll').checked = prefs.fillAll;
   $('#fillTolLbl').textContent = prefs.fillTol;
   $('#sizeSlider').classList.toggle('off', fill || prefs.tool === 'picker');
   $('#editor').classList.toggle('picking', prefs.tool === 'picker');
@@ -1689,6 +1769,137 @@ function dragArea(elm, onMove, onEnd) {
   const end = e => { if (e.pointerId !== id) return; id = null; onEnd(); };
   elm.addEventListener('pointerup', end); elm.addEventListener('pointercancel', end);
 }
+// ============================================================
+//  Katman paneli
+// ============================================================
+function redrawThumbs() { for (const fid of scene().frames) drawThumb(fid); }
+function buildLayerList() {
+  if (!S.project) return;
+  const sc = scene(), list = $('#layerList'), fid = curId();
+  list.innerHTML = '';
+  [...sc.layers].reverse().forEach(L => {
+    const active = L.id === sc.activeLayer;
+    const row = el('div', 'layer-row' + (active ? ' on' : ''));
+    const c = document.createElement('canvas');
+    c.height = 80; c.width = Math.round(80 * W / H);
+    const cel = S.cels.get(celKey(fid, L.id));
+    const src = active ? editCanvas : cel && cel.bitmap;
+    if (src) c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+    const nm = el('div', 'lname');
+    const b = el('b'); b.textContent = L.name;
+    const sm = el('small'); sm.textContent = `%${Math.round(L.opacity * 100)}${L.visible ? '' : ' · gizli'}`;
+    nm.append(b, sm);
+    const eye = el('button', 'ib' + (L.visible ? '' : ' off'), icon(L.visible ? 'eye' : 'eyeoff'));
+    eye.title = L.visible ? 'Gizle' : 'Göster';
+    eye.onclick = e => { e.stopPropagation(); L.visible = !L.visible; renderLayers(); redrawThumbs(); buildLayerList(); scheduleSave(); };
+    const ed = el('button', 'ib', icon('edit'));
+    ed.title = 'Yeniden adlandır';
+    ed.onclick = async e => {
+      e.stopPropagation();
+      const n = await askText('Katmanı yeniden adlandır', L.name);
+      if (n) { L.name = n; renderLayers(); buildLayerList(); scheduleSave(); }
+    };
+    row.append(c, nm, eye, ed);
+    row.onclick = () => { if (!active) selectLayer(L.id); };
+    list.append(row);
+  });
+  const L = layer(), i = layerIdx(sc);
+  $('#layerOp').value = Math.round(L.opacity * 100);
+  $('#layerOpLbl').textContent = Math.round(L.opacity * 100) + '%';
+  $('#btnLayerUp').disabled = i === sc.layers.length - 1;
+  $('#btnLayerDown').disabled = i === 0;
+  $('#btnLayerMerge').disabled = i === 0;
+  $('#btnLayerDel').disabled = sc.layers.length === 1;
+}
+function afterLayerChange() { loadEdit(); renderOnion(); updateUndoBtns(); buildLayerList(); scheduleSave(); }
+function selectLayer(id) {
+  serial(async () => { if (S.playing) stopPlay(); await commitEdit(); scene().activeLayer = id; afterLayerChange(); });
+}
+function addLayer() {
+  const sc = scene();
+  if (sc.layers.length >= 12) return toast('En fazla 12 katman');
+  serial(async () => {
+    if (S.playing) stopPlay();
+    await commitEdit();
+    let n = sc.layers.length + 1;
+    while (sc.layers.some(L => L.name === `Katman ${n}`)) n++;
+    const L = newLayer(`Katman ${n}`);
+    sc.layers.splice(layerIdx(sc) + 1, 0, L);
+    sc.activeLayer = L.id;
+    afterLayerChange();
+    toast(`${L.name} eklendi`, 1200);
+  });
+}
+async function deleteLayer() {
+  const sc = scene();
+  if (sc.layers.length === 1) return toast('En az bir katman olmalı');
+  const L = layer();
+  if (!await confirmBox(`"${L.name}" katmanı tüm karelerden silinsin mi?`, 'Sil')) return;
+  serial(async () => {
+    if (S.playing) stopPlay();
+    S.editDirty = false;
+    const i = layerIdx(sc);
+    sc.frames.forEach(fid => dropCel(celKey(fid, L.id)));
+    sc.layers.splice(i, 1);
+    sc.activeLayer = sc.layers[Math.max(0, i - 1)].id;
+    redrawThumbs(); afterLayerChange();
+  });
+}
+function moveLayer(dir) {
+  serial(async () => {
+    const sc = scene(), i = layerIdx(sc), j = i + dir;
+    if (j < 0 || j >= sc.layers.length) return;
+    await commitEdit();
+    [sc.layers[i], sc.layers[j]] = [sc.layers[j], sc.layers[i]];
+    redrawThumbs(); afterLayerChange();
+  });
+}
+async function mergeDown() {
+  const sc = scene(), i = layerIdx(sc);
+  if (i === 0) return;
+  const up = sc.layers[i], lo = sc.layers[i - 1];
+  if (!await confirmBox(`"${up.name}", "${lo.name}" ile tüm karelerde birleştirilsin mi?`, 'Birleştir')) return;
+  serial(async () => {
+    if (S.playing) stopPlay();
+    await commitEdit();
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const x = c.getContext('2d');
+    for (const fid of sc.frames) {
+      const ku = celKey(fid, up.id), kl = celKey(fid, lo.id);
+      const cu = S.cels.get(ku), cl = S.cels.get(kl);
+      if (cu && cu.bitmap && up.visible) {
+        x.clearRect(0, 0, W, H);
+        if (cl && cl.bitmap) { x.globalAlpha = lo.opacity; x.drawImage(cl.bitmap, 0, 0); }
+        x.globalAlpha = up.opacity; x.drawImage(cu.bitmap, 0, 0); x.globalAlpha = 1;
+        setCel(kl, await createImageBitmap(c));
+      } else if (cl && cl.bitmap && lo.opacity < 1) {
+        x.clearRect(0, 0, W, H); x.globalAlpha = lo.opacity; x.drawImage(cl.bitmap, 0, 0); x.globalAlpha = 1;
+        setCel(kl, await createImageBitmap(c));
+      }
+      dropCel(ku);
+      hist.u.delete(kl); hist.r.delete(kl); hist.order = hist.order.filter(k => k !== kl);
+    }
+    lo.opacity = 1; lo.visible = true;
+    sc.layers.splice(i, 1);
+    sc.activeLayer = lo.id;
+    redrawThumbs(); afterLayerChange();
+    toast('Katmanlar birleştirildi');
+  });
+}
+function setupLayerUI() {
+  $('#btnAddLayer').onclick = addLayer;
+  $('#btnLayerDel').onclick = deleteLayer;
+  $('#btnLayerUp').onclick = () => moveLayer(1);
+  $('#btnLayerDown').onclick = () => moveLayer(-1);
+  $('#btnLayerMerge').onclick = mergeDown;
+  $('#layerOp').oninput = e => {
+    layer().opacity = +e.target.value / 100;
+    $('#layerOpLbl').textContent = e.target.value + '%';
+    renderLayers();
+  };
+  $('#layerOp').onchange = () => { redrawThumbs(); buildLayerList(); scheduleSave(); };
+}
+
 const shapeName = () => ({ line: 'Çizgi', rect: 'Dikdörtgen', ellipse: 'Elips' })[prefs.shape];
 function updateShapeUI() {
   setSeg($('#shapeSeg'), prefs.shape);
@@ -1793,10 +2004,11 @@ function bindUI() {
   $$('.tool[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
 
   // popover açıcılar
-  for (const [btn, pop, side] of [['#btnSize', '#popSize', 'right'], ['#btnColor', '#popColor', 'right'], ['#btnOnion', '#popOnion', 'down'], ['#btnScenes', '#popScenes', 'down']]) {
+  for (const [btn, pop, side] of [['#btnSize', '#popSize', 'right'], ['#btnColor', '#popColor', 'right'], ['#btnOnion', '#popOnion', 'down'], ['#btnScenes', '#popScenes', 'down'], ['#btnLayers', '#popLayers', 'down']]) {
     const b = $(btn); b.dataset.pop = '1';
     b.onclick = () => {
       if (pop === '#popScenes') buildSceneList();
+      if (pop === '#popLayers') buildLayerList();
       if (pop === '#popColor') { cp.old = prefs.color; updatePicker(); }
       openPopover($(pop), b, side);
     };
@@ -1819,12 +2031,14 @@ function bindUI() {
   $('#sizeRange').oninput = e => { prefs.size = +e.target.value; savePrefs(); updateToolUI(); };
   $('#opRange').oninput = e => { prefs.opacity = +e.target.value / 100; savePrefs(); updateToolUI(); };
   $('#pressChk').onchange = e => { prefs.pressure = e.target.checked; savePrefs(); };
+  $('#fillAll').onchange = e => { prefs.fillAll = e.target.checked; savePrefs(); };
   $('#fillTol').oninput = e => { prefs.fillTol = +e.target.value; savePrefs(); updateToolUI(); };
   $('#keepChk').onchange = e => { prefs.smudgeKeep = e.target.checked; savePrefs(); };
   $('#softRange').oninput = e => { prefs.smudgeSoft = +e.target.value / 100; savePrefs(); updateToolUI(); };
   $('#smRange').oninput = e => { prefs.smudge = +e.target.value / 100; savePrefs(); updateToolUI(); };
   setupPicker();
   setupShapeUI();
+  setupLayerUI();
   $('#stabRange').oninput = e => { prefs.stab = +e.target.value / 100; savePrefs(); updateToolUI(); };
 
   setupSegs(document);
@@ -1856,6 +2070,7 @@ document.addEventListener('keydown', e => {
   else if (k === 'm') setTool('smudge');
   else if (k === 'g' || k === 'f') setTool('fill');
   else if (k === 'i') setTool('picker');
+  else if (k === 'l') { buildLayerList(); openPopover($('#popLayers'), $('#btnLayers'), 'down'); }
   else if (k === 'u') { if (prefs.tool === 'shape') { const o = ['line', 'rect', 'ellipse']; prefs.shape = o[(o.indexOf(prefs.shape) + 1) % 3]; savePrefs(); updateShapeUI(); toast(shapeName(), 900); } else setTool('shape'); }
   else if (k === 'n') addFrame();
   else if (k === 'd') dupFrame();

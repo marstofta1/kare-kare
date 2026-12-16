@@ -3,6 +3,7 @@
 iPad (Apple Pencil) ve tarayıcıda çalışan kare-kare animasyon uygulaması.
 
 - Önceki karenin hologramı (onion skin)
+- Katmanlar: ekle, sil, sırala, gizle, opaklık, birleştir (her karede her katman ayrı)
 - Sahneler, renk, kalınlık, opaklık, geri al / yinele
 - Karıştırıcı: iki rengi yumuşak geçişle birbirine karıştırır
 - Kova ile doldurma (tolerans ayarlı)

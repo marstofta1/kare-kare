@@ -177,7 +177,9 @@ h2 { font-size: 20px; margin: 0 0 14px; }
 #playCanvas { display: none; }
 #editor.playing #onionCanvas,
 #editor.playing #editCanvas,
-#editor.playing #strokeCanvas { display: none; }
+#editor.playing #strokeCanvas,
+#editor.playing #belowCanvas,
+#editor.playing #aboveCanvas { display: none; }
 #editor.playing #playCanvas { display: block; }
 
 #cursorRing {
@@ -356,3 +358,20 @@ video.export-preview { max-height: 50vh; }
 }
 
 .shape-seg button { display: flex; align-items: center; justify-content: center; height: 44px; }
+
+/* ---------- katmanlar ---------- */
+.hint-inline { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.layer-list { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow-y: auto; margin-bottom: 8px; }
+.layer-row { display: flex; align-items: center; gap: 8px; background: var(--panel); border-radius: 12px; padding: 5px; cursor: pointer; }
+.layer-row.on { outline: 2px solid var(--acc); background: #2c2840; }
+.layer-row canvas {
+  height: 40px; border-radius: 6px; flex: none;
+  background: repeating-conic-gradient(#ddd 0 25%, #fff 0 50%) 0 0 / 10px 10px;
+}
+.layer-row .lname { flex: 1; min-width: 0; }
+.layer-row .lname b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.layer-row .lname small { color: var(--mute); }
+.layer-row .ib { width: 40px; height: 40px; color: var(--mute); }
+.layer-row .ib.off { opacity: .35; }
+.layer-actions { display: flex; align-items: center; gap: 4px; margin-top: 8px; }
+.layer-actions .btn { margin-right: auto; height: 40px; }

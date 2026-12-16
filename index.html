@@ -46,6 +46,7 @@
     <button class="ib" id="btnHome" data-ic="home" title="Ana menü"></button>
     <div class="proj-title" id="projName">Proje</div>
     <button class="pill" id="btnScenes"><span data-ic="scenes"></span><span id="sceneName">Sahne 1</span><span class="caret">▾</span></button>
+    <button class="pill" id="btnLayers" title="Katmanlar (L)"><span data-ic="layers"></span><span id="layerName">Katman 1</span><span class="caret">▾</span></button>
     <div class="spacer"></div>
     <button class="ib" id="btnUndo" data-ic="undo" title="Geri al (Ctrl+Z / iki parmakla dokun)"></button>
     <button class="ib" id="btnRedo" data-ic="redo" title="Yinele (Ctrl+Y / üç parmakla dokun)"></button>
@@ -77,9 +78,11 @@
 
     <main id="viewport">
       <div id="stage">
+        <canvas id="belowCanvas"></canvas>
         <canvas id="onionCanvas"></canvas>
         <canvas id="editCanvas"></canvas>
         <canvas id="strokeCanvas"></canvas>
+        <canvas id="aboveCanvas"></canvas>
         <canvas id="playCanvas"></canvas>
       </div>
       <div id="cursorRing"></div>
@@ -115,6 +118,7 @@
   <div id="fillBox" hidden>
     <h4>Tolerans <span id="fillTolLbl"></span></h4>
     <input type="range" id="fillTol" min="0" max="150" step="1">
+    <label class="check"><input type="checkbox" id="fillAll"> Tüm katmanlara bak (konturlar başka katmandaysa)</label>
     <p class="hint">Düşük: sadece aynı renge dolar · Yüksek: benzer tonları da kaplar. Dolgu çizgilerin arkasına da biraz taşar, böylece kenarda beyaz boşluk kalmaz.</p>
   </div>
   <div id="opBox">
@@ -136,6 +140,23 @@
     <p class="hint">Eldeki titremeyi yok sayar, temiz kontur çizgileri verir. Yüksek değer = daha düzgün ama biraz geriden gelir.</p>
   </div>
   <label class="check"><input type="checkbox" id="pressChk"> Kalem basıncı etkilesin</label>
+</div>
+
+<div id="popLayers" class="popover wide">
+  <h4>Katmanlar <span class="hint-inline">üstteki öne çizilir</span></h4>
+  <div id="layerList" class="layer-list"></div>
+  <div class="layer-opacity">
+    <h4>Seçili katman opaklığı <span id="layerOpLbl"></span></h4>
+    <input type="range" id="layerOp" min="0" max="100" step="1">
+  </div>
+  <div class="layer-actions">
+    <button class="btn" id="btnAddLayer"><span data-ic="plus"></span>Yeni</button>
+    <button class="ib" id="btnLayerUp" data-ic="up" title="Yukarı taşı"></button>
+    <button class="ib" id="btnLayerDown" data-ic="down" title="Aşağı taşı"></button>
+    <button class="ib" id="btnLayerMerge" data-ic="merge" title="Alttaki katmanla birleştir"></button>
+    <button class="ib" id="btnLayerDel" data-ic="trash" title="Katmanı sil"></button>
+  </div>
+  <p class="hint">İpucu: Konturları üst katmana, renkleri alt katmana çiz. Kova tüm katmanlara bakarak sınırı bulur ama yalnızca seçili katmanı boyar.</p>
 </div>
 
 <div id="popShape" class="popover">
