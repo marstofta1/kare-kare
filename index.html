@@ -59,6 +59,7 @@
     <aside class="toolbar">
       <button class="tool" data-tool="brush" data-ic="brush" title="Fırça (B)"></button>
       <button class="tool" data-tool="fill" data-ic="fill" title="Kova ile doldur (G)"></button>
+      <button class="tool" data-tool="shape" id="btnShape" data-ic="shape" title="Şekil: çizgi, dikdörtgen, elips (U) – ayarlar için tekrar dokun"></button>
       <button class="tool" data-tool="smudge" data-ic="smudge" title="Karıştırıcı (M)"></button>
       <button class="tool" data-tool="eraser" data-ic="eraser" title="Silgi (E)"></button>
       <button class="tool" data-tool="picker" data-ic="eyedrop" title="Damlalık: tuvalden renk al (I)"></button>
@@ -135,6 +136,20 @@
     <p class="hint">Eldeki titremeyi yok sayar, temiz kontur çizgileri verir. Yüksek değer = daha düzgün ama biraz geriden gelir.</p>
   </div>
   <label class="check"><input type="checkbox" id="pressChk"> Kalem basıncı etkilesin</label>
+</div>
+
+<div id="popShape" class="popover">
+  <h4>Şekil</h4>
+  <div class="seg shape-seg" id="shapeSeg">
+    <button data-v="line" data-ic="line" title="Düz çizgi"></button>
+    <button data-v="rect" data-ic="rect" title="Dikdörtgen / kare"></button>
+    <button data-v="ellipse" data-ic="ellipse" title="Elips / daire"></button>
+  </div>
+  <label class="check" id="shapeFillRow"><input type="checkbox" id="shapeFill"> İçi dolu</label>
+  <label class="check" id="shapeKeepRow"><input type="checkbox" id="shapeKeep"> Kare / tam daire yap</label>
+  <label class="check" id="shapeCenterRow"><input type="checkbox" id="shapeCenter"> Merkezden çiz</label>
+  <label class="check" id="shapeSnapRow"><input type="checkbox" id="shapeSnap"> Yatay / dikey / 15°lere yasla</label>
+  <p class="hint">Sürükleyerek çiz. Kalınlık soldaki kaydırıcıdan, renk renk düğmesinden. Klavyede Shift = kare/daire/açı, Alt = merkezden.</p>
 </div>
 
 <div id="popColor" class="popover color-pop">

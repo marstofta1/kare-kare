@@ -37,6 +37,10 @@ const ICONS = {
   video: '<rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5l6-3.5v10l-6-3.5"/>',
   brush: '<path d="M18.5 2.5a2.1 2.1 0 013 3L10 17l-4 1 1-4z"/><path d="M15 6l3 3"/><path d="M3 21c2 0 3-1 3-3"/>',
   eyedrop: '<path d="M14.5 4.5l5 5"/><path d="M17.5 2.5a2.1 2.1 0 013 3l-2 2-3-3z"/><path d="M15.5 7.5L6 17l-1 3 3-1 9.5-9.5"/>',
+  shape: '<rect x="3" y="3" width="11" height="11" rx="1.5"/><circle cx="15.5" cy="15.5" r="5.5"/>',
+  line: '<path d="M5 19L19 5"/><circle cx="5" cy="19" r="1.5" fill="currentColor"/><circle cx="19" cy="5" r="1.5" fill="currentColor"/>',
+  rect: '<rect x="4" y="6" width="16" height="12" rx="1"/>',
+  ellipse: '<ellipse cx="12" cy="12" rx="9" ry="6.5"/>',
   fill: '<path d="M4 12.5L10.5 6l7 7-6.5 6.5z"/><path d="M4 12.5h13.5"/><path d="M7.5 3l3 3"/><path d="M20 15.5s1.8 2.3 1.8 3.5a1.8 1.8 0 01-3.6 0c0-1.2 1.8-3.5 1.8-3.5z"/>',
   smudge: '<path d="M12 2.5s6.5 7 6.5 11.5a6.5 6.5 0 01-13 0C5.5 9.5 12 2.5 12 2.5z"/><path d="M8.8 14.5a3.3 3.3 0 003.4 3.2"/>',
   eraser: '<path d="M7 21h13"/><path d="M4.5 15.5l10-10a2 2 0 012.8 0l3.2 3.2a2 2 0 010 2.8L12 20H8.5z"/><path d="M9 11l6 6"/>',
@@ -112,7 +116,8 @@ async function decodeImage(buf, type = 'image/png') {
 const prefs = Object.assign({
   tool: 'brush', color: '#000000', size: 8, opacity: 1, pressure: true,
   recent: [], onion: true, onionPrev: 1, onionNext: false, onionOp: 0.2, pencilOnly: false,
-  smudge: 0.6, smudgeSoft: 0, smudgeKeep: true, fillTol: 40, stab: 0.3, prevTool: 'brush', toolSizes: { brush: 8, eraser: 30, smudge: 60 },
+  smudge: 0.6, smudgeSoft: 0, smudgeKeep: true, fillTol: 40, stab: 0.3, prevTool: 'brush', shape: 'line', shapeFill: false, shapeKeep: false, shapeCenter: false, shapeSnap: true,
+  toolSizes: { brush: 8, eraser: 30, smudge: 60, shape: 5 },
 }, JSON.parse(localStorage.getItem('kk-prefs') || '{}'));
 // eski sürümden kalan koyu hologram ayarını yeni şeffaf varsayılana çek
 if (!prefs.v || prefs.v < 2) { prefs.onionOp = 0.2; prefs.v = 2; }
@@ -949,8 +954,60 @@ function pickAt(st, p) {
   lp.style.top = (rc.top - vr.top + (y + 0.5) * rc.height / H) + 'px';
 }
 
+// ---------- Şekil araçları: çizgi, dikdörtgen, elips ----------
+// Sürüklerken önizleme strokeCanvas'ta çizilir; bırakınca opaklıkla birlikte kareye işlenir.
+function shapeGeom(st) {
+  const a = st.a, b = st.b;
+  const keep = prefs.shapeKeep || shiftDown, center = prefs.shapeCenter || altDown;
+  if (prefs.shape === 'line') {
+    let x2 = b.x, y2 = b.y;
+    const dx = x2 - a.x, dy = y2 - a.y, len = Math.hypot(dx, dy);
+    const ang = Math.atan2(dy, dx), step = Math.PI / 12; // 15°
+    const snapped = Math.round(ang / step) * step;
+    // Shift: her zaman yasla · ayar açıksa: yalnızca 15°'nin katına 4°'den yakınsa yasla
+    if (shiftDown || (prefs.shapeSnap && Math.abs(snapped - ang) < 4 * Math.PI / 180)) {
+      x2 = a.x + len * Math.cos(snapped); y2 = a.y + len * Math.sin(snapped);
+    }
+    let x1 = a.x, y1 = a.y;
+    if (center) { x1 = a.x - (x2 - a.x); y1 = a.y - (y2 - a.y); }
+    return { x1, y1, x2, y2 };
+  }
+  let w = b.x - a.x, h = b.y - a.y;
+  if (keep) { const m = Math.max(Math.abs(w), Math.abs(h)); w = (w < 0 ? -1 : 1) * m; h = (h < 0 ? -1 : 1) * m; }
+  let x = a.x, y = a.y;
+  if (center) { x -= w; y -= h; w *= 2; h *= 2; }
+  return { x: Math.min(x, x + w), y: Math.min(y, y + h), w: Math.abs(w), h: Math.abs(h) };
+}
+function renderShape(st) {
+  sctx.clearRect(0, 0, W, H);
+  const g = shapeGeom(st);
+  sctx.globalCompositeOperation = 'source-over';
+  sctx.strokeStyle = sctx.fillStyle = prefs.color;
+  sctx.lineWidth = prefs.size;
+  sctx.lineCap = 'round';
+  sctx.lineJoin = prefs.shape === 'rect' ? 'miter' : 'round';
+  sctx.beginPath();
+  if (prefs.shape === 'line') { sctx.moveTo(g.x1, g.y1); sctx.lineTo(g.x2, g.y2); sctx.stroke(); }
+  else {
+    if (prefs.shape === 'rect') sctx.rect(g.x, g.y, g.w, g.h);
+    else sctx.ellipse(g.x + g.w / 2, g.y + g.h / 2, g.w / 2, g.h / 2, 0, 0, Math.PI * 2);
+    prefs.shapeFill ? sctx.fill() : sctx.stroke();
+  }
+  // ölçü etiketi
+  const lbl = $('#frameBadge');
+  lbl.textContent = prefs.shape === 'line'
+    ? `${Math.round(Math.hypot(g.x2 - g.x1, g.y2 - g.y1))} px · ${Math.round(-Math.atan2(g.y2 - g.y1, g.x2 - g.x1) * 180 / Math.PI)}°`
+    : `${Math.round(g.w)} × ${Math.round(g.h)} px`;
+}
+
 function beginStroke(e) {
   if (prefs.tool === 'fill') { doFill(e); return; }
+  if (prefs.tool === 'shape') {
+    const p = canvasPoint(e);
+    stroke = { id: e.pointerId, type: e.pointerType, tool: 'shape', ctx: sctx, before: ectx.getImageData(0, 0, W, H), a: p, b: p };
+    strokeCanvas.style.opacity = prefs.opacity;
+    return;
+  }
   if (prefs.tool === 'picker') {
     stroke = { id: e.pointerId, type: e.pointerType, tool: 'picker' };
     pickAt(stroke, canvasPoint(e));
@@ -976,6 +1033,7 @@ function beginStroke(e) {
 function addPoint(p) {
   const st = stroke;
   if (st.tool === 'picker') return pickAt(st, p);
+  if (st.tool === 'shape') { st.b = p; st.moved = true; return renderShape(st); }
   if (st.tool === 'smudge') return smudgeTo(st, p);
   // Çizgi düzeltme ("tembel ip"): fırça ucu kalemi belli bir mesafeden ipe bağlıymış gibi izler;
   // eldeki küçük titremeler çizgiye geçmez. Mesafe ekranda sabit (yakınlaştırmadan bağımsız) tutulur.
@@ -1016,6 +1074,20 @@ function drawPoint(st, p) {
 
 function endStroke() {
   const st = stroke; if (!st) return;
+  if (st.tool === 'shape') {
+    stroke = null;
+    updateBadge();
+    const g = st.moved ? shapeGeom(st) : null;
+    const tiny = !g || (prefs.shape === 'line' ? Math.hypot(g.x2 - g.x1, g.y2 - g.y1) < 2 : g.w < 2 && g.h < 2);
+    if (!tiny) {
+      ectx.save(); ectx.globalAlpha = prefs.opacity; ectx.drawImage(strokeCanvas, 0, 0); ectx.restore();
+      pushUndo(curId(), st.before);
+      S.editDirty = true;
+      serial(commitEdit);
+    }
+    sctx.clearRect(0, 0, W, H);
+    return;
+  }
   if (st.tool === 'picker') {
     $('#pickLoupe').style.display = 'none';
     stroke = null;
@@ -1053,6 +1125,7 @@ function endStroke() {
 function cancelStroke() {
   if (!stroke) return;
   if (stroke.tool === 'picker') { $('#pickLoupe').style.display = 'none'; stroke = null; return; }
+  if (stroke.tool === 'shape') { sctx.clearRect(0, 0, W, H); stroke = null; updateBadge(); return; }
   ectx.putImageData(stroke.before, 0, 0);
   stroke.ctx.globalCompositeOperation = 'source-over';
   sctx.clearRect(0, 0, W, H);
@@ -1479,6 +1552,7 @@ function updateToolUI() {
   $('#sizeSlider').classList.toggle('off', fill || prefs.tool === 'picker');
   $('#editor').classList.toggle('picking', prefs.tool === 'picker');
   $('#stabBox').hidden = !(prefs.tool === 'brush' || prefs.tool === 'eraser');
+  updateShapeUI();
   $('#stabRange').value = Math.round(prefs.stab * 100);
   $('#stabLbl').textContent = prefs.stab ? Math.round(prefs.stab * 100) + '%' : 'Kapalı';
   $('#smudgeBox').hidden = !sm;
@@ -1548,6 +1622,7 @@ function setTool(t) {
   savePrefs(); updateToolUI();
   if (t === 'smudge') toast('Karıştırıcı: iki rengin sınırında sürükle', 1800);
   if (t === 'picker') toast('Damlalık: almak istediğin renge dokun', 1600);
+  if (t === 'shape') toast('Şekil: sürükleyerek çiz · ayarlar için düğmeye tekrar dokun', 2000);
 }
 function setColor(c, addRecent = true) {
   prefs.color = c.toLowerCase();
@@ -1614,6 +1689,28 @@ function dragArea(elm, onMove, onEnd) {
   const end = e => { if (e.pointerId !== id) return; id = null; onEnd(); };
   elm.addEventListener('pointerup', end); elm.addEventListener('pointercancel', end);
 }
+const shapeName = () => ({ line: 'Çizgi', rect: 'Dikdörtgen', ellipse: 'Elips' })[prefs.shape];
+function updateShapeUI() {
+  setSeg($('#shapeSeg'), prefs.shape);
+  const ln = prefs.shape === 'line';
+  $('#shapeFill').checked = prefs.shapeFill; $('#shapeFillRow').hidden = ln;
+  $('#shapeKeep').checked = prefs.shapeKeep; $('#shapeKeepRow').hidden = ln;
+  $('#shapeCenter').checked = prefs.shapeCenter;
+  $('#shapeSnap').checked = prefs.shapeSnap; $('#shapeSnapRow').hidden = !ln;
+  $('#btnShape').innerHTML = icon(prefs.shape);
+}
+function setupShapeUI() {
+  const btn = $('#btnShape');
+  btn.dataset.pop = '1';
+  btn.onclick = () => {
+    if (prefs.tool === 'shape') openPopover($('#popShape'), btn, 'right');
+    else setTool('shape');
+  };
+  $('#shapeSeg').addEventListener('change', e => { prefs.shape = getSeg(e.currentTarget); savePrefs(); updateShapeUI(); });
+  for (const [id, key] of [['#shapeFill', 'shapeFill'], ['#shapeKeep', 'shapeKeep'], ['#shapeCenter', 'shapeCenter'], ['#shapeSnap', 'shapeSnap']])
+    $(id).onchange = e => { prefs[key] = e.target.checked; savePrefs(); };
+}
+
 function setupPicker() {
   const fromHsv = commit => pickerSet(rgbHex(...hsvToRgb(cp.h, cp.s, cp.v)), commit, true);
   dragArea($('#cpSV'), (u, v) => { cp.s = u; cp.v = 1 - v; fromHsv(false); }, () => fromHsv(true));
@@ -1727,6 +1824,7 @@ function bindUI() {
   $('#softRange').oninput = e => { prefs.smudgeSoft = +e.target.value / 100; savePrefs(); updateToolUI(); };
   $('#smRange').oninput = e => { prefs.smudge = +e.target.value / 100; savePrefs(); updateToolUI(); };
   setupPicker();
+  setupShapeUI();
   $('#stabRange').oninput = e => { prefs.stab = +e.target.value / 100; savePrefs(); updateToolUI(); };
 
   setupSegs(document);
@@ -1742,7 +1840,11 @@ function bindUI() {
   fs.onchange = () => { S.project.fps = +fs.value; scheduleSave(); };
 }
 
-let spaceDown = false;
+let spaceDown = false, shiftDown = false, altDown = false;
+const trackMods = e => { shiftDown = e.shiftKey; altDown = e.altKey; if (stroke && stroke.tool === 'shape') renderShape(stroke); };
+document.addEventListener('keydown', trackMods, true);
+document.addEventListener('keyup', trackMods, true);
+window.addEventListener('blur', () => { shiftDown = altDown = false; });
 document.addEventListener('keydown', e => {
   if (!S.project || $('#modalRoot').children.length || e.target.matches('input, select, textarea')) return;
   const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
@@ -1754,6 +1856,7 @@ document.addEventListener('keydown', e => {
   else if (k === 'm') setTool('smudge');
   else if (k === 'g' || k === 'f') setTool('fill');
   else if (k === 'i') setTool('picker');
+  else if (k === 'u') { if (prefs.tool === 'shape') { const o = ['line', 'rect', 'ellipse']; prefs.shape = o[(o.indexOf(prefs.shape) + 1) % 3]; savePrefs(); updateShapeUI(); toast(shapeName(), 900); } else setTool('shape'); }
   else if (k === 'n') addFrame();
   else if (k === 'd') dupFrame();
   else if (k === 'o') $('#btnOnion').click();
