@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Kare Kare">
+<meta name="theme-color" content="#121218">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<title>Kare Kare – Animasyon Stüdyosu</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<!-- ============ ANA MENÜ ============ -->
+<section id="menu" class="screen active">
+  <div class="menu-scroll">
+    <header class="menu-head">
+      <div class="logo" aria-hidden="true">
+        <span class="l1"></span><span class="l2"></span><span class="l3"></span>
+      </div>
+      <div>
+        <h1>Kare Kare</h1>
+        <p>Animasyon Stüdyosu</p>
+      </div>
+    </header>
+
+    <div class="menu-actions">
+      <button id="btnNew" class="big primary"><span data-ic="plus"></span>Yeni Proje</button>
+      <button id="btnContinue" class="big" hidden><span data-ic="play"></span>Devam Et</button>
+    </div>
+
+    <h2>Projelerim</h2>
+    <div id="projectGrid" class="project-grid"></div>
+    <p id="emptyMsg" class="empty">Henüz bir projen yok. <b>Yeni Proje</b> ile ilk animasyonunu başlat.</p>
+  </div>
+</section>
+
+<!-- ============ EDİTÖR ============ -->
+<section id="editor" class="screen">
+  <header class="topbar">
+    <button class="ib" id="btnHome" data-ic="home" title="Ana menü"></button>
+    <div class="proj-title" id="projName">Proje</div>
+    <button class="pill" id="btnScenes"><span data-ic="scenes"></span><span id="sceneName">Sahne 1</span><span class="caret">▾</span></button>
+    <div class="spacer"></div>
+    <button class="ib" id="btnUndo" data-ic="undo" title="Geri al (Ctrl+Z / iki parmakla dokun)"></button>
+    <button class="ib" id="btnRedo" data-ic="redo" title="Yinele (Ctrl+Y / üç parmakla dokun)"></button>
+    <span class="sep-v"></span>
+    <button class="ib toggle" id="btnOnion" data-ic="onion" title="Hologram (onion skin)"></button>
+    <button class="ib" id="btnPlay" data-ic="play" title="Oynat (Boşluk)"></button>
+    <button class="pill primary" id="btnExport"><span data-ic="video"></span>Video</button>
+  </header>
+
+  <div class="workspace">
+    <aside class="toolbar">
+      <button class="tool" data-tool="brush" data-ic="brush" title="Fırça (B)"></button>
+      <button class="tool" data-tool="eraser" data-ic="eraser" title="Silgi (E)"></button>
+      <div class="sep-h"></div>
+      <button class="tool size-btn" id="btnSize" title="Kalınlık"><i id="sizeDot"></i><small id="sizeLbl">8</small></button>
+      <button class="tool color-btn" id="btnColor" title="Renk"><i id="colorDot"></i></button>
+      <div class="sep-h"></div>
+      <button class="tool" id="btnPenOnly" data-ic="pencil" title="Sadece Apple Pencil ile çiz"></button>
+      <button class="tool" id="btnFit" data-ic="fit" title="Ekrana sığdır"></button>
+      <button class="tool" id="btnClear" data-ic="clear" title="Kareyi temizle"></button>
+    </aside>
+
+    <main id="viewport">
+      <div id="stage">
+        <canvas id="onionCanvas"></canvas>
+        <canvas id="editCanvas"></canvas>
+        <canvas id="strokeCanvas"></canvas>
+        <canvas id="playCanvas"></canvas>
+      </div>
+      <div id="cursorRing"></div>
+      <div id="frameBadge">Kare 1 / 1</div>
+    </main>
+  </div>
+
+  <footer class="timeline">
+    <div class="tl-btns">
+      <button class="ib" id="btnAddFrame" data-ic="plus" title="Yeni boş kare (N)"></button>
+      <button class="ib" id="btnDupFrame" data-ic="copy" title="Kareyi çoğalt (D)"></button>
+      <button class="ib" id="btnDelFrame" data-ic="trash" title="Kareyi sil"></button>
+      <button class="ib" id="btnMoveL" data-ic="left" title="Kareyi sola taşı"></button>
+      <button class="ib" id="btnMoveR" data-ic="right" title="Kareyi sağa taşı"></button>
+    </div>
+    <div id="strip" class="strip"></div>
+    <label class="fps">
+      <span>FPS</span>
+      <select id="fpsSel"></select>
+    </label>
+  </footer>
+</section>
+
+<!-- ============ POPOVER'LAR ============ -->
+<div id="popSize" class="popover">
+  <h4>Kalınlık</h4>
+  <div class="size-preview"><i id="sizePreview"></i></div>
+  <input type="range" id="sizeRange" min="1" max="100" step="1">
+  <h4>Opaklık <span id="opLbl"></span></h4>
+  <input type="range" id="opRange" min="5" max="100" step="1">
+  <label class="check"><input type="checkbox" id="pressChk"> Kalem basıncı kalınlığı etkilesin</label>
+</div>
+
+<div id="popColor" class="popover">
+  <h4>Renk</h4>
+  <div id="palette" class="palette"></div>
+  <h4>Son kullanılanlar</h4>
+  <div id="recent" class="palette small"></div>
+  <div class="custom-color">
+    <label class="color-input"><input type="color" id="colorInput"><span>Özel renk seç</span></label>
+    <code id="colorHex"></code>
+  </div>
+</div>
+
+<div id="popOnion" class="popover">
+  <h4>Hologram (önceki kare)</h4>
+  <label class="check"><input type="checkbox" id="onionChk"> Açık</label>
+  <h4>Kaç önceki kare</h4>
+  <div class="seg" id="onionPrev">
+    <button data-v="1">1</button><button data-v="2">2</button><button data-v="3">3</button>
+  </div>
+  <label class="check"><input type="checkbox" id="onionNextChk"> Sonraki kareyi de göster (yeşil)</label>
+  <h4>Görünürlük <span id="onionOpLbl"></span></h4>
+  <input type="range" id="onionOp" min="5" max="80" step="1">
+</div>
+
+<div id="popScenes" class="popover wide">
+  <h4>Sahneler</h4>
+  <div id="sceneList" class="scene-list"></div>
+  <button class="btn block" id="btnAddScene"><span data-ic="plus"></span>Yeni Sahne</button>
+</div>
+
+<div id="modalRoot"></div>
+<div id="toast"></div>
+<div id="loading"><div class="spinner"></div><span id="loadingTxt">Yükleniyor…</span></div>
+
+<script src="js/app.js"></script>
+</body>
+</html>

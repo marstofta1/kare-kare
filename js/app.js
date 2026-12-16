@@ -1,0 +1,1368 @@
+/* Kare Kare – Animasyon Stüdyosu
+ * Tek dosyalık, bağımlılıksız web uygulaması. iPadOS Safari (Apple Pencil) ve masaüstü tarayıcılarda çalışır.
+ */
+'use strict';
+(() => {
+
+// ============================================================
+//  Yardımcılar
+// ============================================================
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+
+const HOLO_PREV = '#22c4ff';   // önceki kare hologram rengi
+const HOLO_NEXT = '#3ee07a';   // sonraki kare
+const UNDO_MAX = 30;
+const THUMB_H = 108;
+const FPS_LIST = [1, 2, 4, 6, 8, 10, 12, 15, 18, 20, 24, 30];
+
+const PALETTE = [
+  '#000000', '#3a3a44', '#7a7a86', '#bdbdc7', '#e8e8ee', '#ffffff',
+  '#e5484d', '#ff8a3d', '#ffc53d', '#ffe66d', '#a3e635', '#30a46c',
+  '#12a594', '#22c4ff', '#3e63dd', '#6e56cf', '#ab4aba', '#e93d82',
+  '#f7b2c4', '#ffd7b5', '#8d5a3b', '#d4a373', '#5b3a29', '#1e3a5f',
+];
+
+const ICONS = {
+  home: '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/>',
+  undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/>',
+  redo: '<path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 000 10h3"/>',
+  play: '<path d="M7 4.5v15l12.5-7.5z" fill="currentColor"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>',
+  onion: '<rect x="2.5" y="2.5" width="12" height="12" rx="2.5" stroke-dasharray="2 2.5"/><rect x="9.5" y="9.5" width="12" height="12" rx="2.5"/>',
+  video: '<rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5l6-3.5v10l-6-3.5"/>',
+  brush: '<path d="M18.5 2.5a2.1 2.1 0 013 3L10 17l-4 1 1-4z"/><path d="M15 6l3 3"/><path d="M3 21c2 0 3-1 3-3"/>',
+  eraser: '<path d="M7 21h13"/><path d="M4.5 15.5l10-10a2 2 0 012.8 0l3.2 3.2a2 2 0 010 2.8L12 20H8.5z"/><path d="M9 11l6 6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  left: '<path d="M15 6l-6 6 6 6"/>',
+  right: '<path d="M9 6l6 6-6 6"/>',
+  fit: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  clear: '<rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="M9 9l6 6M15 9l-6 6"/>',
+  pencil: '<path d="M4 20l1.2-4.6L16 4.6a2 2 0 012.8 0l.6.6a2 2 0 010 2.8L8.6 18.8z"/><path d="M14 7l3 3"/><circle cx="18.5" cy="18.5" r="2.5" fill="currentColor" stroke="none"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  scenes: '<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 10h18M8 5l-2 5M14 5l-2 5M20 5l-2 5"/>',
+  share: '<path d="M12 15V3M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 002 2h10a2 2 0 002-2v-7"/>',
+  download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+};
+const icon = name => `<svg class="i" viewBox="0 0 24 24">${ICONS[name] || ''}</svg>`;
+function fillIcons(root = document) {
+  $$('[data-ic]', root).forEach(e => {
+    const svg = icon(e.dataset.ic);
+    if (e.tagName === 'SPAN') e.outerHTML = svg; else e.innerHTML = svg;
+  });
+}
+
+function toast(msg, ms = 2200) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove('show'), ms);
+}
+function loading(on, txt) {
+  $('#loading').classList.toggle('show', !!on);
+  if (txt) $('#loadingTxt').textContent = txt;
+}
+
+// ============================================================
+//  Veritabanı (IndexedDB) – projeler ve kare görüntüleri
+// ============================================================
+let db = null;
+const reqP = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const txDone = t => new Promise((res, rej) => { t.oncomplete = () => res(); t.onerror = t.onabort = () => rej(t.error); });
+function dbOpen() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('karekare', 1);
+    r.onupgradeneeded = () => {
+      const d = r.result;
+      d.createObjectStore('projects', { keyPath: 'id' });
+      d.createObjectStore('frames', { keyPath: 'id' });
+    };
+    r.onsuccess = () => { db = r.result; res(); };
+    r.onerror = () => rej(r.error);
+  });
+}
+const dbAll = store => reqP(db.transaction(store).objectStore(store).getAll());
+const dbGet = (store, key) => reqP(db.transaction(store).objectStore(store).get(key));
+function dbPut(store, ...vals) { const t = db.transaction(store, 'readwrite'); const s = t.objectStore(store); vals.forEach(v => s.put(v)); return txDone(t); }
+function dbDel(store, keys) { const t = db.transaction(store, 'readwrite'); const s = t.objectStore(store); [].concat(keys).forEach(k => s.delete(k)); return txDone(t); }
+
+async function decodeImage(buf, type = 'image/png') {
+  const blob = new Blob([buf], { type });
+  if (window.createImageBitmap) return createImageBitmap(blob);
+  return new Promise((res, rej) => {
+    const img = new Image(); const url = URL.createObjectURL(blob);
+    img.onload = () => { URL.revokeObjectURL(url); res(img); };
+    img.onerror = rej; img.src = url;
+  });
+}
+
+// ============================================================
+//  Durum
+// ============================================================
+const prefs = Object.assign({
+  tool: 'brush', color: '#000000', size: 8, opacity: 1, pressure: true,
+  recent: [], onion: true, onionPrev: 1, onionNext: false, onionOp: 0.2, pencilOnly: false,
+}, JSON.parse(localStorage.getItem('kk-prefs') || '{}'));
+// eski sürümden kalan koyu hologram ayarını yeni şeffaf varsayılana çek
+if (!prefs.v || prefs.v < 2) { prefs.onionOp = 0.2; prefs.v = 2; localStorage.setItem("kk-prefs", JSON.stringify(prefs)); }
+const savePrefs = () => localStorage.setItem('kk-prefs', JSON.stringify(prefs));
+
+const S = {
+  project: null,          // { id, name, w, h, fps, bg, scenes:[{id,name,frames:[frameId]}], thumb, created, updated }
+  frames: new Map(),      // frameId -> { id, bitmap, dirty }
+  sceneIdx: 0,
+  frameIdx: 0,
+  playing: false,
+  editDirty: false,       // editCanvas'ta kareye işlenmemiş değişiklik var mı
+};
+let W = 1280, H = 720;
+let pendingDeletes = [];
+
+const scene = () => S.project.scenes[S.sceneIdx];
+const curId = () => scene().frames[S.frameIdx];
+const curFrame = () => S.frames.get(curId());
+
+// İşlemleri sıraya koy (kare değiştirme async olduğu için yarışları önler)
+let queue = Promise.resolve();
+let busy = 0;
+function serial(fn) {
+  busy++;
+  const p = queue.then(fn).catch(e => { console.error(e); toast('Hata: ' + e.message); }).finally(() => busy--);
+  queue = p;
+  return p;
+}
+
+// ============================================================
+//  Tuvaller
+// ============================================================
+const viewport = $('#viewport'), stage = $('#stage');
+const editCanvas = $('#editCanvas'), onionCanvas = $('#onionCanvas'),
+      strokeCanvas = $('#strokeCanvas'), playCanvas = $('#playCanvas');
+const ectx = editCanvas.getContext('2d');
+const octx = onionCanvas.getContext('2d');
+const sctx = strokeCanvas.getContext('2d');
+const pctx = playCanvas.getContext('2d');
+const tmpCanvas = document.createElement('canvas');
+const tctx = tmpCanvas.getContext('2d');
+
+function setupCanvases() {
+  for (const c of [editCanvas, onionCanvas, strokeCanvas, playCanvas, tmpCanvas]) { c.width = W; c.height = H; }
+  stage.style.background = S.project.bg;
+  resetView();
+}
+
+// ---------- görünüm (yakınlaştırma / kaydırma) ----------
+const view = { z: 1, x: 0, y: 0, bs: 1, ox: 0, oy: 0 };
+function layoutStage() {
+  const r = viewport.getBoundingClientRect();
+  if (!r.width) return;
+  const pad = 24;
+  view.bs = Math.min((r.width - pad * 2) / W, (r.height - pad * 2) / H);
+  view.ox = (r.width - W * view.bs) / 2;
+  view.oy = (r.height - H * view.bs) / 2;
+  stage.style.width = W * view.bs + 'px';
+  stage.style.height = H * view.bs + 'px';
+  stage.style.left = view.ox + 'px';
+  stage.style.top = view.oy + 'px';
+  applyView();
+}
+function applyView() { stage.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.z})`; updateCursorSize(); }
+function resetView() { view.z = 1; view.x = 0; view.y = 0; layoutStage(); }
+window.addEventListener('resize', () => { if (S.project) layoutStage(); closePopovers(); });
+
+function zoomAround(mx, my, z) {
+  z = clamp(z, 0.3, 8);
+  view.x = mx - view.ox - z * (mx - view.ox - view.x) / view.z;
+  view.y = my - view.oy - z * (my - view.oy - view.y) / view.z;
+  view.z = z;
+  applyView();
+}
+
+// ============================================================
+//  Ana menü
+// ============================================================
+async function renderMenu() {
+  const list = (await dbAll('projects')).sort((a, b) => b.updated - a.updated);
+  const grid = $('#projectGrid');
+  grid.innerHTML = '';
+  $('#emptyMsg').hidden = list.length > 0;
+  const cont = $('#btnContinue');
+  cont.hidden = !list.length;
+  if (list.length) cont.onclick = () => openProject(list[0].id);
+
+  for (const p of list) {
+    const frames = p.scenes.reduce((n, s) => n + s.frames.length, 0);
+    const card = el('div', 'card');
+    const cover = el('div', 'cover');
+    cover.style.aspectRatio = `${p.w} / ${p.h}`;
+    cover.style.background = p.bg;
+    if (p.thumb) { const img = el('img'); img.src = p.thumb; cover.append(img); }
+    const info = el('div', 'info');
+    const b = el('b'); b.textContent = p.name;
+    const s1 = el('small'); s1.textContent = `${p.scenes.length} sahne · ${frames} kare · ${p.fps} fps · ${p.w}×${p.h}`;
+    const s2 = el('small'); s2.textContent = new Date(p.updated).toLocaleString('tr-TR', { dateStyle: 'medium', timeStyle: 'short' });
+    info.append(b, s1, s2);
+    const acts = el('div', 'acts');
+    const mk = (ic, title, fn) => { const bt = el('button', 'ib', icon(ic)); bt.title = title; bt.onclick = e => { e.stopPropagation(); fn(); }; acts.append(bt); };
+    mk('edit', 'Yeniden adlandır', async () => {
+      const n = await askText('Projeyi yeniden adlandır', p.name);
+      if (n) { p.name = n; await dbPut('projects', p); renderMenu(); }
+    });
+    mk('copy', 'Çoğalt', () => duplicateProject(p));
+    mk('trash', 'Sil', async () => {
+      if (await confirmBox(`"${p.name}" silinsin mi? Bu işlem geri alınamaz.`, 'Sil')) {
+        await dbDel('frames', p.scenes.flatMap(s => s.frames));
+        await dbDel('projects', p.id);
+        renderMenu();
+      }
+    });
+    card.append(cover, info, acts);
+    card.onclick = () => openProject(p.id);
+    grid.append(card);
+  }
+}
+
+async function duplicateProject(p) {
+  loading(true, 'Çoğaltılıyor…');
+  try {
+    const np = JSON.parse(JSON.stringify(p));
+    np.id = uid(); np.name = p.name + ' (kopya)'; np.created = np.updated = Date.now();
+    for (const sc of np.scenes) {
+      sc.id = uid();
+      for (let i = 0; i < sc.frames.length; i++) {
+        const rec = await dbGet('frames', sc.frames[i]);
+        const nid = uid();
+        await dbPut('frames', { id: nid, pid: np.id, type: rec ? rec.type : 'image/png', buf: rec ? rec.buf : new ArrayBuffer(0) });
+        sc.frames[i] = nid;
+      }
+    }
+    await dbPut('projects', np);
+  } finally { loading(false); }
+  renderMenu();
+}
+
+const SIZES = [
+  { v: '1280x720', label: 'Yatay HD 1280×720' },
+  { v: '1920x1080', label: 'Full HD 1920×1080' },
+  { v: '720x1280', label: 'Dikey 720×1280 (Reels/TikTok)' },
+  { v: '1080x1080', label: 'Kare 1080×1080' },
+  { v: '1024x768', label: 'iPad 4:3 1024×768' },
+  { v: '640x480', label: 'Küçük 640×480' },
+];
+const BGS = ['#ffffff', '#fdf6e3', '#e8eef7', '#1b1b24', '#000000'];
+
+async function newProjectDialog() {
+  const count = (await dbAll('projects')).length;
+  const body = el('div');
+  body.innerHTML = `
+    <div class="field"><label>Proje adı</label><input type="text" id="npName" maxlength="60"></div>
+    <div class="field"><label>Tuval boyutu</label><select id="npSize">${SIZES.map(s => `<option value="${s.v}">${s.label}</option>`).join('')}</select></div>
+    <div class="field"><label>Hız (kare / saniye)</label><select id="npFps">${FPS_LIST.map(f => `<option ${f === 12 ? 'selected' : ''}>${f}</option>`).join('')}</select></div>
+    <div class="field"><label>Arka plan</label><div class="bg-swatches" id="npBg">${BGS.map((c, i) => `<button data-v="${c}" class="${i ? '' : 'on'}" style="background:${c}"></button>`).join('')}</div></div>
+    <p class="hint">İpucu: Animasyonun akıcı görünmesi için 12 fps iyi bir başlangıçtır.</p>`;
+  $('#npName', body).value = `Animasyon ${count + 1}`;
+  $('#npBg', body).onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    $$('#npBg button', body).forEach(x => x.classList.toggle('on', x === b));
+  };
+  const ok = await modal('Yeni Proje', body, [{ label: 'Vazgeç', cls: 'ghost', value: false }, { label: 'Oluştur', cls: 'primary', value: true }],
+    () => { const i = $('#npName', body); i.focus(); i.select(); });
+  if (!ok) return;
+  const [w, h] = $('#npSize', body).value.split('x').map(Number);
+  const firstFrame = uid();
+  const p = {
+    id: uid(), name: $('#npName', body).value.trim() || 'Animasyon', w, h,
+    fps: +$('#npFps', body).value, bg: $('#npBg .on', body).dataset.v,
+    scenes: [{ id: uid(), name: 'Sahne 1', frames: [firstFrame] }],
+    thumb: null, created: Date.now(), updated: Date.now(),
+  };
+  await dbPut('frames', { id: firstFrame, pid: p.id, type: 'image/png', buf: new ArrayBuffer(0) });
+  await dbPut('projects', p);
+  openProject(p.id);
+}
+
+// ============================================================
+//  Proje aç / kapat
+// ============================================================
+async function openProject(id) {
+  loading(true, 'Proje açılıyor…');
+  try {
+    const p = await dbGet('projects', id);
+    if (!p) throw new Error('Proje bulunamadı');
+    S.project = p; S.frames.clear(); thumbs.clear(); resetHistory();
+    pendingDeletes = [];
+    W = p.w; H = p.h;
+    const ids = p.scenes.flatMap(s => s.frames);
+    let n = 0;
+    for (const fid of ids) {
+      const rec = await dbGet('frames', fid);
+      let bmp = null;
+      if (rec && rec.buf && rec.buf.byteLength) bmp = await decodeImage(rec.buf, rec.type);
+      S.frames.set(fid, { id: fid, bitmap: bmp, dirty: false });
+      if (++n % 10 === 0) $('#loadingTxt').textContent = `Kareler yükleniyor… ${n}/${ids.length}`;
+    }
+    S.sceneIdx = 0; S.frameIdx = 0; S.editDirty = false;
+    $('#projName').textContent = p.name;
+    showScreen('editor');
+    setupCanvases();
+    loadEdit();
+    refreshAll();
+  } catch (e) {
+    console.error(e); toast('Açılamadı: ' + e.message);
+  } finally { loading(false); }
+}
+
+async function closeProject() {
+  if (S.playing) stopPlay();
+  await serial(commitEdit);
+  await saveProject();
+  S.project = null; S.frames.clear(); thumbs.clear(); resetHistory();
+  showScreen('menu');
+  renderMenu();
+}
+
+function showScreen(id) { $$('.screen').forEach(s => s.classList.toggle('active', s.id === id)); closePopovers(); }
+
+// ============================================================
+//  Kaydetme
+// ============================================================
+let saveTimer = null, saving = false, saveAgain = false;
+function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveProject, 900); }
+
+async function bitmapToBuf(bmp) {
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  c.getContext('2d').drawImage(bmp, 0, 0);
+  const blob = await new Promise(r => c.toBlob(r, 'image/png'));
+  c.width = c.height = 0;
+  return blob.arrayBuffer();
+}
+
+async function saveProject() {
+  clearTimeout(saveTimer);
+  const p = S.project; if (!p) return;
+  if (saving) { saveAgain = true; return; }
+  saving = true;
+  try {
+    for (const f of [...S.frames.values()]) {
+      if (!f.dirty) continue;
+      f.dirty = false;
+      const buf = f.bitmap ? await bitmapToBuf(f.bitmap) : new ArrayBuffer(0);
+      await dbPut('frames', { id: f.id, pid: p.id, type: 'image/png', buf });
+    }
+    if (pendingDeletes.length) { const d = pendingDeletes; pendingDeletes = []; await dbDel('frames', d); }
+    p.updated = Date.now();
+    p.thumb = makeCover();
+    await dbPut('projects', p);
+  } catch (e) {
+    console.error(e); toast('Kaydedilemedi: ' + e.message);
+  } finally {
+    saving = false;
+    if (saveAgain) { saveAgain = false; saveProject(); }
+  }
+}
+
+function makeCover() {
+  const p = S.project;
+  const f = S.frames.get(p.scenes[0].frames[0]);
+  const c = document.createElement('canvas');
+  c.width = 360; c.height = Math.round(360 * H / W);
+  const x = c.getContext('2d');
+  x.fillStyle = p.bg; x.fillRect(0, 0, c.width, c.height);
+  if (f && f.bitmap) x.drawImage(f.bitmap, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.8);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && S.project) serial(commitEdit).then(saveProject);
+});
+window.addEventListener('pagehide', () => { if (S.project) saveProject(); });
+
+// ============================================================
+//  Kare yönetimi
+// ============================================================
+async function commitEdit() {
+  const f = curFrame();
+  if (!f || !S.editDirty) return;
+  S.editDirty = false;
+  const bmp = await createImageBitmap(editCanvas);
+  if (f.bitmap && f.bitmap.close) f.bitmap.close();
+  f.bitmap = bmp; f.dirty = true;
+  drawThumb(f.id);
+  scheduleSave();
+}
+
+function loadEdit() {
+  ectx.clearRect(0, 0, W, H);
+  const f = curFrame();
+  if (f && f.bitmap) ectx.drawImage(f.bitmap, 0, 0);
+}
+
+function newFrame(bitmap = null) {
+  const f = { id: uid(), bitmap, dirty: true };
+  S.frames.set(f.id, f);
+  return f;
+}
+function dropFrame(id) {
+  const f = S.frames.get(id);
+  if (f && f.bitmap && f.bitmap.close) f.bitmap.close();
+  S.frames.delete(id);
+  thumbs.delete(id);
+  hist.u.delete(id); hist.r.delete(id);
+  hist.order = hist.order.filter(x => x !== id);
+  pendingDeletes.push(id);
+}
+
+function refreshAll() {
+  renderOnion(); buildTimeline(); updateBadge(); updateUndoBtns(); updateSceneLabel();
+  $('#fpsSel').value = S.project.fps;
+}
+
+function gotoFrame(i) {
+  return serial(async () => {
+    if (S.playing) stopPlay();
+    await commitEdit();
+    S.frameIdx = clamp(i, 0, scene().frames.length - 1);
+    loadEdit(); renderOnion(); updateSel(); updateBadge(); updateUndoBtns();
+  });
+}
+
+function addFrame() {
+  serial(async () => {
+    if (S.playing) stopPlay();
+    await commitEdit();
+    const f = newFrame();
+    scene().frames.splice(S.frameIdx + 1, 0, f.id);
+    S.frameIdx++;
+    loadEdit(); refreshAll(); scheduleSave();
+  });
+}
+
+function dupFrame() {
+  serial(async () => {
+    if (S.playing) stopPlay();
+    await commitEdit();
+    const src = curFrame();
+    const f = newFrame(src.bitmap ? await createImageBitmap(src.bitmap) : null);
+    scene().frames.splice(S.frameIdx + 1, 0, f.id);
+    S.frameIdx++;
+    loadEdit(); refreshAll(); scheduleSave();
+    toast('Kare çoğaltıldı');
+  });
+}
+
+async function delFrame() {
+  const sc = scene();
+  const msg = sc.frames.length === 1 ? 'Sahnedeki tek kare bu. İçeriği temizlensin mi?' : `${S.frameIdx + 1}. kare silinsin mi?`;
+  if (!await confirmBox(msg, sc.frames.length === 1 ? 'Temizle' : 'Sil')) return;
+  if (sc.frames.length === 1) return clearFrame();
+  serial(async () => {
+    if (S.playing) stopPlay();
+    const id = sc.frames.splice(S.frameIdx, 1)[0];
+    dropFrame(id);
+    S.editDirty = false;
+    S.frameIdx = Math.min(S.frameIdx, sc.frames.length - 1);
+    loadEdit(); refreshAll(); scheduleSave();
+  });
+}
+
+function moveFrame(dir) {
+  serial(async () => {
+    const fr = scene().frames, i = S.frameIdx, j = i + dir;
+    if (j < 0 || j >= fr.length) return;
+    [fr[i], fr[j]] = [fr[j], fr[i]];
+    S.frameIdx = j;
+    renderOnion(); buildTimeline(); updateBadge(); scheduleSave();
+  });
+}
+
+function clearFrame() {
+  if (stroke || S.playing) return;
+  pushUndo(curId(), ectx.getImageData(0, 0, W, H));
+  ectx.clearRect(0, 0, W, H);
+  S.editDirty = true;
+  serial(commitEdit);
+  toast('Kare temizlendi (geri alınabilir)');
+}
+
+// ============================================================
+//  Hologram (onion skin)
+// ============================================================
+function tintInto(bmp, color, alpha) {
+  tctx.globalCompositeOperation = 'source-over';
+  tctx.clearRect(0, 0, W, H);
+  tctx.drawImage(bmp, 0, 0);
+  tctx.globalCompositeOperation = 'source-in';
+  tctx.fillStyle = color;
+  tctx.fillRect(0, 0, W, H);
+  tctx.globalCompositeOperation = 'source-over';
+  octx.globalAlpha = alpha;
+  octx.drawImage(tmpCanvas, 0, 0);
+  octx.globalAlpha = 1;
+}
+
+function renderOnion() {
+  octx.clearRect(0, 0, W, H);
+  onionCanvas.style.opacity = prefs.onionOp;
+  $('#btnOnion').classList.toggle('on', prefs.onion);
+  if (!S.project || !prefs.onion) { markOnionThumbs(); return; }
+  const fr = scene().frames;
+  for (let k = prefs.onionPrev; k >= 1; k--) {
+    const f = S.frames.get(fr[S.frameIdx - k]);
+    if (f && f.bitmap) tintInto(f.bitmap, HOLO_PREV, 1 - (k - 1) * 0.4);
+  }
+  if (prefs.onionNext) {
+    const f = S.frames.get(fr[S.frameIdx + 1]);
+    if (f && f.bitmap) tintInto(f.bitmap, HOLO_NEXT, 0.7);
+  }
+  markOnionThumbs();
+}
+
+// ============================================================
+//  Zaman çizelgesi
+// ============================================================
+const strip = $('#strip');
+const thumbs = new Map(); // frameId -> canvas
+
+function thumbCanvas(id) {
+  let c = thumbs.get(id);
+  if (!c) {
+    c = document.createElement('canvas');
+    c.height = THUMB_H; c.width = Math.round(THUMB_H * W / H);
+    thumbs.set(id, c);
+    drawThumb(id);
+  }
+  return c;
+}
+function drawThumb(id) {
+  const c = thumbs.get(id); if (!c) return;
+  const x = c.getContext('2d');
+  x.fillStyle = S.project.bg; x.fillRect(0, 0, c.width, c.height);
+  const f = S.frames.get(id);
+  if (f && f.bitmap) x.drawImage(f.bitmap, 0, 0, c.width, c.height);
+}
+
+function buildTimeline() {
+  strip.innerHTML = '';
+  scene().frames.forEach((id, i) => {
+    const b = el('button', 'frame');
+    b.append(thumbCanvas(id));
+    const n = el('span'); n.textContent = i + 1; b.append(n);
+    b.onclick = () => gotoFrame(i);
+    strip.append(b);
+  });
+  const add = el('button', 'frame-add', icon('plus'));
+  add.title = 'Yeni kare';
+  add.onclick = addFrame;
+  strip.append(add);
+  updateSel();
+}
+function updateSel() {
+  const items = $$('.frame', strip);
+  items.forEach((b, i) => b.classList.toggle('sel', i === S.frameIdx));
+  markOnionThumbs();
+  const s = items[S.frameIdx];
+  if (s) s.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function markOnionThumbs() {
+  const items = $$('.frame', strip);
+  items.forEach((b, i) => {
+    const d = S.frameIdx - i;
+    b.classList.toggle('onion-prev', prefs.onion && d >= 1 && d <= prefs.onionPrev);
+    b.classList.toggle('onion-next', prefs.onion && prefs.onionNext && d === -1);
+  });
+}
+function updateBadge(i = S.frameIdx) {
+  if (!S.project) return;
+  $('#frameBadge').textContent = `Kare ${i + 1} / ${scene().frames.length}`;
+  $('#btnMoveL').disabled = S.frameIdx === 0;
+  $('#btnMoveR').disabled = S.frameIdx === scene().frames.length - 1;
+}
+
+// ============================================================
+//  Sahneler
+// ============================================================
+function updateSceneLabel() { $('#sceneName').textContent = scene().name; }
+
+function buildSceneList() {
+  const list = $('#sceneList');
+  list.innerHTML = '';
+  S.project.scenes.forEach((sc, i) => {
+    const row = el('div', 'scene-row' + (i === S.sceneIdx ? ' on' : ''));
+    const nm = el('button', 'name');
+    const b = el('b'); b.textContent = sc.name;
+    const sm = el('small'); sm.textContent = `${sc.frames.length} kare · ${(sc.frames.length / S.project.fps).toFixed(1)} sn`;
+    nm.append(b, sm);
+    nm.onclick = () => { closePopovers(); switchScene(i); };
+    const mk = (ic, title, fn) => { const bt = el('button', 'ib', icon(ic)); bt.title = title; bt.onclick = fn; row.append(bt); };
+    row.append(nm);
+    mk('left', 'Yukarı taşı', () => moveScene(i, -1));
+    mk('edit', 'Yeniden adlandır', () => renameScene(i));
+    mk('copy', 'Çoğalt', () => dupScene(i));
+    mk('trash', 'Sil', () => deleteScene(i));
+    list.append(row);
+  });
+}
+
+function switchScene(i) {
+  return serial(async () => {
+    if (S.playing) stopPlay();
+    await commitEdit();
+    S.sceneIdx = i; S.frameIdx = 0;
+    loadEdit(); refreshAll();
+  });
+}
+function addScene() {
+  closePopovers();
+  serial(async () => {
+    if (S.playing) stopPlay();
+    await commitEdit();
+    const f = newFrame();
+    const sc = { id: uid(), name: `Sahne ${S.project.scenes.length + 1}`, frames: [f.id] };
+    S.project.scenes.splice(S.sceneIdx + 1, 0, sc);
+    S.sceneIdx++; S.frameIdx = 0;
+    loadEdit(); refreshAll(); scheduleSave();
+    toast(`${sc.name} oluşturuldu`);
+  });
+}
+async function renameScene(i) {
+  const sc = S.project.scenes[i];
+  const n = await askText('Sahneyi yeniden adlandır', sc.name);
+  if (!n) return;
+  sc.name = n; updateSceneLabel(); buildSceneList(); scheduleSave();
+}
+function dupScene(i) {
+  serial(async () => {
+    await commitEdit();
+    const src = S.project.scenes[i];
+    const sc = { id: uid(), name: src.name + ' (kopya)', frames: [] };
+    for (const fid of src.frames) {
+      const f = S.frames.get(fid);
+      sc.frames.push(newFrame(f && f.bitmap ? await createImageBitmap(f.bitmap) : null).id);
+    }
+    S.project.scenes.splice(i + 1, 0, sc);
+    if (i < S.sceneIdx) S.sceneIdx++;
+    buildSceneList(); scheduleSave();
+    toast('Sahne çoğaltıldı');
+  });
+}
+async function deleteScene(i) {
+  if (S.project.scenes.length === 1) return toast('En az bir sahne olmalı');
+  const sc = S.project.scenes[i];
+  if (!await confirmBox(`"${sc.name}" ve içindeki ${sc.frames.length} kare silinsin mi?`, 'Sil')) return;
+  serial(async () => {
+    if (S.playing) stopPlay();
+    await commitEdit();
+    const wasCurrent = i === S.sceneIdx;
+    S.project.scenes.splice(i, 1);
+    sc.frames.forEach(id => dropFrame(id));
+    if (i < S.sceneIdx) S.sceneIdx--;
+    S.sceneIdx = Math.min(S.sceneIdx, S.project.scenes.length - 1);
+    if (wasCurrent) { S.editDirty = false; S.frameIdx = 0; }
+    loadEdit(); refreshAll(); scheduleSave(); buildSceneList();
+  });
+}
+function moveScene(i, dir) {
+  const a = S.project.scenes, j = i + dir;
+  if (j < 0 || j >= a.length) return;
+  [a[i], a[j]] = [a[j], a[i]];
+  if (S.sceneIdx === i) S.sceneIdx = j; else if (S.sceneIdx === j) S.sceneIdx = i;
+  buildSceneList(); scheduleSave();
+}
+
+// ============================================================
+//  Geri al / Yinele (kare başına)
+// ============================================================
+const hist = { u: new Map(), r: new Map(), order: [] };
+const arr = (m, k) => { let a = m.get(k); if (!a) { a = []; m.set(k, a); } return a; };
+function resetHistory() { hist.u.clear(); hist.r.clear(); hist.order = []; updateUndoBtns(); }
+function pushUndo(fid, img, keepRedo = false) {
+  arr(hist.u, fid).push(img);
+  hist.order.push(fid);
+  if (!keepRedo) hist.r.set(fid, []);
+  while (hist.order.length > UNDO_MAX) {
+    const o = hist.order.shift();
+    const a = hist.u.get(o); if (a && a.length) a.shift();
+  }
+  updateUndoBtns();
+}
+function undo() {
+  if (stroke || S.playing || !S.project) return;
+  const fid = curId(), a = hist.u.get(fid);
+  if (!a || !a.length) return toast('Geri alınacak bir şey yok', 1200);
+  arr(hist.r, fid).push(ectx.getImageData(0, 0, W, H));
+  ectx.putImageData(a.pop(), 0, 0);
+  const i = hist.order.lastIndexOf(fid); if (i >= 0) hist.order.splice(i, 1);
+  S.editDirty = true; serial(commitEdit);
+  updateUndoBtns();
+}
+function redo() {
+  if (stroke || S.playing || !S.project) return;
+  const fid = curId(), a = hist.r.get(fid);
+  if (!a || !a.length) return;
+  pushUndo(fid, ectx.getImageData(0, 0, W, H), true);
+  ectx.putImageData(a.pop(), 0, 0);
+  S.editDirty = true; serial(commitEdit);
+  updateUndoBtns();
+}
+function updateUndoBtns() {
+  if (!S.project) return;
+  const fid = curId();
+  $('#btnUndo').disabled = !(hist.u.get(fid) || []).length;
+  $('#btnRedo').disabled = !(hist.r.get(fid) || []).length;
+}
+
+// ============================================================
+//  Çizim (Pointer Events + Apple Pencil basıncı)
+// ============================================================
+let stroke = null;
+const touches = new Map();
+let gesture = null;
+let penSeen = false;
+
+function canvasPoint(e) {
+  const r = editCanvas.getBoundingClientRect();
+  let p = 1;
+  if (e.pointerType === 'pen' && prefs.pressure) p = clamp(e.pressure || 0.5, 0.05, 1);
+  return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height, p };
+}
+
+function beginStroke(e) {
+  const ctx = prefs.tool === 'eraser' ? ectx : sctx;
+  stroke = {
+    id: e.pointerId, type: e.pointerType, tool: prefs.tool, ctx,
+    before: ectx.getImageData(0, 0, W, H), last: null, mid: null, w: null,
+  };
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.globalCompositeOperation = stroke.tool === 'eraser' ? 'destination-out' : 'source-over';
+  ctx.strokeStyle = ctx.fillStyle = stroke.tool === 'eraser' ? '#000' : prefs.color;
+  strokeCanvas.style.opacity = prefs.opacity;
+  addPoint(canvasPoint(e));
+}
+
+function addPoint(p) {
+  const st = stroke, ctx = st.ctx;
+  const target = prefs.size * (0.15 + 0.85 * p.p);
+  st.w = st.w == null ? target : st.w * 0.55 + target * 0.45;
+  if (!st.last) {
+    ctx.beginPath(); ctx.arc(p.x, p.y, st.w / 2, 0, Math.PI * 2); ctx.fill();
+    st.last = p; st.mid = p;
+    return;
+  }
+  const dx = p.x - st.last.x, dy = p.y - st.last.y;
+  if (dx * dx + dy * dy < 0.25) return;
+  const m = { x: (st.last.x + p.x) / 2, y: (st.last.y + p.y) / 2 };
+  ctx.lineWidth = st.w;
+  ctx.beginPath();
+  ctx.moveTo(st.mid.x, st.mid.y);
+  ctx.quadraticCurveTo(st.last.x, st.last.y, m.x, m.y);
+  ctx.stroke();
+  st.mid = m; st.last = p;
+}
+
+function endStroke() {
+  const st = stroke; if (!st) return;
+  if (st.last && st.mid !== st.last) {
+    st.ctx.lineWidth = st.w;
+    st.ctx.beginPath(); st.ctx.moveTo(st.mid.x, st.mid.y); st.ctx.lineTo(st.last.x, st.last.y); st.ctx.stroke();
+  }
+  st.ctx.globalCompositeOperation = 'source-over';
+  if (st.tool !== 'eraser') {
+    ectx.save(); ectx.globalAlpha = prefs.opacity; ectx.drawImage(strokeCanvas, 0, 0); ectx.restore();
+    sctx.clearRect(0, 0, W, H);
+  }
+  pushUndo(curId(), st.before);
+  stroke = null;
+  S.editDirty = true;
+  serial(commitEdit);
+}
+
+function cancelStroke() {
+  if (!stroke) return;
+  ectx.putImageData(stroke.before, 0, 0);
+  stroke.ctx.globalCompositeOperation = 'source-over';
+  sctx.clearRect(0, 0, W, H);
+  stroke = null;
+}
+
+// ---------- jestler ----------
+function vpPoint(t) { const r = viewport.getBoundingClientRect(); return { x: t.x - r.left, y: t.y - r.top }; }
+function startGesture() {
+  const pts = [...touches.values()].slice(0, 2);
+  const a = vpPoint(pts[0]), b = vpPoint(pts[1]);
+  const prev = gesture;
+  gesture = {
+    d0: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+    m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+    z0: view.z, x0: view.x, y0: view.y,
+    t0: prev ? prev.t0 : performance.now(),
+    moved: prev ? prev.moved : false,
+    max: Math.max(touches.size, prev ? prev.max : 0),
+  };
+}
+function updateGesture() {
+  if (touches.size < 2) return;
+  const pts = [...touches.values()].slice(0, 2);
+  const a = vpPoint(pts[0]), b = vpPoint(pts[1]);
+  const d = Math.hypot(a.x - b.x, a.y - b.y);
+  const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const g = gesture;
+  if (!g.moved && (Math.abs(d / g.d0 - 1) > 0.08 || Math.hypot(m.x - g.m0.x, m.y - g.m0.y) > 12)) g.moved = true;
+  if (!g.moved) return;
+  const z = clamp(g.z0 * d / g.d0, 0.3, 8);
+  view.x = m.x - view.ox - z * (g.m0.x - view.ox - g.x0) / g.z0;
+  view.y = m.y - view.oy - z * (g.m0.y - view.oy - g.y0) / g.z0;
+  view.z = z;
+  applyView();
+}
+
+let pan = null; // fare orta tuş / boşluk+sürükle ile kaydırma
+viewport.addEventListener('pointerdown', e => {
+  if (!S.project) return;
+  closePopovers();
+  if (S.playing) { stopPlay(); return; }
+  if (e.pointerType === 'pen' && !penSeen) {
+    penSeen = true;
+    if (!prefs.pencilOnly) { prefs.pencilOnly = true; savePrefs(); updatePenBtn(); toast('Apple Pencil algılandı – parmaklar artık yakınlaştırma için'); }
+  }
+  if (e.pointerType === 'touch') {
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touches.size >= 2) {
+      if (stroke && stroke.type === 'touch') cancelStroke();
+      startGesture();
+      return;
+    }
+    if (prefs.pencilOnly) return;
+  }
+  if (e.pointerType === 'mouse' && (e.button === 1 || e.button === 2 || spaceDown)) {
+    pan = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
+    viewport.setPointerCapture(e.pointerId);
+    e.preventDefault();
+    return;
+  }
+  if (e.button !== 0 || stroke || busy > 1) return;
+  e.preventDefault();
+  try { viewport.setPointerCapture(e.pointerId); } catch (_) {}
+  beginStroke(e);
+});
+
+viewport.addEventListener('pointermove', e => {
+  if (e.pointerType !== 'touch') moveCursor(e);
+  if (e.pointerType === 'touch' && touches.has(e.pointerId)) {
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (gesture) { updateGesture(); return; }
+  }
+  if (pan) {
+    view.x = pan.vx + e.clientX - pan.x; view.y = pan.vy + e.clientY - pan.y; applyView();
+    return;
+  }
+  if (stroke && e.pointerId === stroke.id) {
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+    (evs.length ? evs : [e]).forEach(ev => addPoint(canvasPoint(ev)));
+  }
+});
+
+function pointerEnd(e, cancelled) {
+  if (e.pointerType === 'touch') {
+    touches.delete(e.pointerId);
+    if (gesture) {
+      if (touches.size === 0) {
+        const g = gesture; gesture = null;
+        if (!g.moved && performance.now() - g.t0 < 350 && !cancelled) {
+          if (g.max === 2) undo();
+          else if (g.max >= 3) redo();
+        }
+      }
+      return;
+    }
+  }
+  if (pan) { pan = null; return; }
+  if (stroke && e.pointerId === stroke.id) cancelled ? cancelStroke() : endStroke();
+}
+viewport.addEventListener('pointerup', e => pointerEnd(e, false));
+viewport.addEventListener('pointercancel', e => pointerEnd(e, true));
+viewport.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch') $('#cursorRing').style.display = 'none'; });
+viewport.addEventListener('contextmenu', e => e.preventDefault());
+viewport.addEventListener('wheel', e => {
+  e.preventDefault();
+  const r = viewport.getBoundingClientRect();
+  if (e.ctrlKey || e.metaKey || !e.shiftKey) zoomAround(e.clientX - r.left, e.clientY - r.top, view.z * Math.exp(-e.deltaY * 0.0015));
+}, { passive: false });
+// Safari'nin kendi pinch-zoom'unu engelle
+['gesturestart', 'gesturechange', 'gestureend'].forEach(t => document.addEventListener(t, e => e.preventDefault()));
+document.addEventListener('dblclick', e => e.preventDefault());
+
+// fırça imleci (fare / kalem hover)
+const ring = $('#cursorRing');
+function updateCursorSize() { const d = Math.max(4, prefs.size * view.bs * view.z); ring.style.width = ring.style.height = d + 'px'; }
+function moveCursor(e) {
+  const r = viewport.getBoundingClientRect();
+  ring.style.display = 'block';
+  ring.style.left = (e.clientX - r.left) + 'px';
+  ring.style.top = (e.clientY - r.top) + 'px';
+}
+
+// ============================================================
+//  Oynatma
+// ============================================================
+let raf = 0;
+function startPlay() {
+  serial(async () => {
+    await commitEdit();
+    const ids = scene().frames;
+    if (ids.length < 2) toast('Oynatmak için birden fazla kare ekle');
+    S.playing = true;
+    $('#editor').classList.add('playing');
+    $('#btnPlay').innerHTML = icon('stop');
+    let i = 0, acc = 0, last = performance.now();
+    const items = $$('.frame', strip);
+    const show = idx => {
+      pctx.clearRect(0, 0, W, H);
+      const f = S.frames.get(ids[idx]);
+      if (f && f.bitmap) pctx.drawImage(f.bitmap, 0, 0);
+      items.forEach((b, k) => b.classList.toggle('playhead', k === idx));
+      updateBadge(idx);
+    };
+    show(0);
+    const step = t => {
+      if (!S.playing) return;
+      const dt = 1000 / S.project.fps;
+      acc += t - last; last = t;
+      if (acc > 1000) acc = dt;
+      let changed = false;
+      while (acc >= dt) { acc -= dt; i = (i + 1) % ids.length; changed = true; }
+      if (changed) show(i);
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+  });
+}
+function stopPlay() {
+  S.playing = false;
+  cancelAnimationFrame(raf);
+  $('#editor').classList.remove('playing');
+  $('#btnPlay').innerHTML = icon('play');
+  $$('.frame', strip).forEach(b => b.classList.remove('playhead'));
+  updateBadge();
+}
+const togglePlay = () => S.playing ? stopPlay() : startPlay();
+
+// ============================================================
+//  Video dışa aktarma (MediaRecorder)
+// ============================================================
+function pickMime() {
+  if (!window.MediaRecorder) return null;
+  const list = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+  for (const m of list) if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) return m;
+  return '';
+}
+
+async function exportDialog() {
+  if (S.playing) stopPlay();
+  await serial(commitEdit);
+  const canRecord = !!(window.MediaRecorder && HTMLCanvasElement.prototype.captureStream);
+  const mime = pickMime();
+  const fmt = mime && mime.includes('mp4') ? 'MP4' : 'WebM';
+  const p = S.project;
+
+  const body = el('div');
+  body.innerHTML = `
+    <div class="field"><label>Kapsam</label>
+      <div class="seg" id="exScope"><button data-v="scene" class="on">Bu sahne</button><button data-v="all">Tüm sahneler</button></div></div>
+    <div class="field"><label>Hız (FPS)</label><select id="exFps">${FPS_LIST.map(f => `<option ${f === p.fps ? 'selected' : ''}>${f}</option>`).join('')}</select></div>
+    <div class="field"><label>Tekrar sayısı</label>
+      <div class="seg" id="exLoop"><button data-v="1" class="on">1×</button><button data-v="2">2×</button><button data-v="3">3×</button><button data-v="5">5×</button></div></div>
+    <div class="field"><label>Boyut</label>
+      <div class="seg" id="exScale"><button data-v="1" class="on">%100 (${p.w}×${p.h})</button><button data-v="0.5">%50</button></div></div>
+    <p class="hint" id="exInfo"></p>
+    <div id="exProg" hidden><canvas class="export-preview" id="exCanvas"></canvas><div class="bar"><i id="exBar"></i></div><p class="hint" id="exTxt"></p></div>
+    <div id="exDone" hidden></div>`;
+  if (!canRecord) {
+    body.innerHTML = `<p>Bu tarayıcı video kaydını desteklemiyor.</p><p class="hint">iPad'de iPadOS 14.5 veya üstü Safari gerekir. Masaüstünde Chrome / Edge / Safari kullanabilirsin.</p>`;
+  }
+  setupSegs(body);
+  const info = () => {
+    if (!canRecord) return;
+    const base = collectExportFrames(getSeg($('#exScope', body))).length, loops = +getSeg($('#exLoop', body));
+    const fps = +$('#exFps', body).value;
+    const n = exportFrameCount(base, loops, fps);
+    const extra = n > base * loops ? ` (kısa olduğu için ${n / base}× tekrarlanır)` : '';
+    $('#exInfo', body).textContent = `Biçim: ${fmt} · ${n} kare · ${(n / fps).toFixed(1)} saniye${extra}. Kayıt gerçek zamanlı sürer.`;
+  };
+  body.addEventListener('click', info); body.addEventListener('change', info);
+  info();
+
+  const m = openModal('Video Oluştur', body);
+  const cancel = el('button', 'btn ghost'); cancel.textContent = 'Kapat';
+  const go = el('button', 'btn primary', icon('video') + 'Oluştur');
+  m.actions.append(cancel, go);
+  let abort = false;
+  cancel.onclick = () => { abort = true; m.close(); };
+  if (!canRecord) { go.remove(); return; }
+
+  go.onclick = async () => {
+    go.disabled = true;
+    $$('.field', body).forEach(f => f.style.display = 'none');
+    $('#exProg', body).hidden = false;
+    const opts = {
+      frames: collectExportFrames(getSeg($('#exScope', body))),
+      fps: +$('#exFps', body).value,
+      loops: +getSeg($('#exLoop', body)),
+      scale: +getSeg($('#exScale', body)),
+    };
+    try {
+      const blob = await recordVideo(opts, mime, $('#exCanvas', body), (k, n) => {
+        $('#exBar', body).style.width = (k / n * 100) + '%';
+        $('#exTxt', body).textContent = `Kaydediliyor… ${k}/${n} kare`;
+      }, () => abort);
+      if (abort || !blob) return;
+      showExportResult(body, m, blob, fmt, go);
+    } catch (e) {
+      console.error(e);
+      $('#exTxt', body).textContent = 'Video oluşturulamadı: ' + e.message;
+    }
+  };
+}
+
+function collectExportFrames(scope) {
+  const scenes = scope === 'all' ? S.project.scenes : [scene()];
+  return scenes.flatMap(sc => sc.frames.map(id => S.frames.get(id)).filter(Boolean));
+}
+
+async function recordVideo({ frames, fps, loops, scale }, mime, canvas, onProg, aborted) {
+  const cw = Math.round(W * scale / 2) * 2, ch = Math.round(H * scale / 2) * 2; // H.264 çift boyut ister
+  canvas.width = cw; canvas.height = ch;
+  const x = canvas.getContext('2d');
+  const bitmaps = frames.map(f => f.bitmap);
+  const draw = i => {
+    x.fillStyle = S.project.bg; x.fillRect(0, 0, cw, ch);
+    const b = bitmaps[i % bitmaps.length];
+    if (b) x.drawImage(b, 0, 0, cw, ch);
+  };
+  draw(0);
+  const stream = canvas.captureStream(fps);
+  const rec = new MediaRecorder(stream, Object.assign({ videoBitsPerSecond: 8_000_000 }, mime ? { mimeType: mime } : {}));
+  const chunks = [];
+  rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  const stopped = new Promise(r => rec.onstop = r);
+  rec.start(250);
+  await sleep(60);
+  const total = exportFrameCount(bitmaps.length, loops, fps), dt = 1000 / fps;
+  const t0 = performance.now();
+  for (let i = 0; i < total; i++) {
+    if (aborted()) break;
+    draw(i);
+    onProg(i + 1, total);
+    const wait = t0 + (i + 1) * dt - performance.now();
+    if (wait > 0) await sleep(wait);
+  }
+  // son karenin kodlayıcıya ulaşması için kısa bir kuyruk
+  draw(total - 1);
+  await sleep(Math.max(150, dt));
+  rec.stop();
+  await stopped;
+  stream.getTracks().forEach(t => t.stop());
+  if (aborted()) return null;
+  const blob = new Blob(chunks, { type: rec.mimeType || mime || 'video/webm' });
+  if (!blob.size) throw new Error('Kodlayıcı boş video döndürdü, lütfen tekrar dene.');
+  return blob;
+}
+
+// Çok kısa kayıtlar bazı tarayıcılarda boş çıkıyor: animasyonu en az ~2 sn olacak şekilde tekrarla.
+const MIN_VIDEO_SEC = 2;
+function exportFrameCount(n, loops, fps) {
+  if (!n) return 0;
+  const need = Math.ceil(MIN_VIDEO_SEC * fps / n);
+  return n * Math.max(loops, need);
+}
+
+function showExportResult(body, m, blob, fmt, go) {
+  $('#exProg', body).hidden = true;
+  const done = $('#exDone', body);
+  done.hidden = false;
+  const url = URL.createObjectURL(blob);
+  const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+  const name = `${S.project.name.replace(/[^\wçğıöşüÇĞİÖŞÜ -]/g, '').trim() || 'animasyon'}.${ext}`;
+  done.innerHTML = `<video class="export-preview" controls playsinline loop autoplay muted></video>
+    <p class="hint">${fmt} · ${(blob.size / 1024 / 1024).toFixed(2)} MB — iPad'de <b>Kaydet / Paylaş</b> ile Fotoğraflar'a kaydedebilirsin.</p>`;
+  $('video', done).src = url;
+  go.remove();
+  const file = new File([blob], name, { type: blob.type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    const sh = el('button', 'btn primary', icon('share') + 'Kaydet / Paylaş');
+    sh.onclick = () => navigator.share({ files: [file], title: S.project.name }).catch(() => {});
+    m.actions.append(sh);
+  }
+  const dl = el('a', 'btn', icon('download') + 'İndir');
+  dl.href = url; dl.download = name; dl.style.textDecoration = 'none'; dl.style.color = 'inherit';
+  m.actions.append(dl);
+  m.onClose = () => URL.revokeObjectURL(url);
+}
+
+// ============================================================
+//  Modal / popover / segment yardımcıları
+// ============================================================
+function openModal(title, body) {
+  const back = el('div', 'modal-back');
+  const box = el('div', 'modal');
+  const h = el('h3'); h.textContent = title;
+  const actions = el('div', 'modal-actions');
+  box.append(h, body, actions);
+  back.append(box);
+  $('#modalRoot').append(back);
+  const m = {
+    actions, onClose: null,
+    close() { back.remove(); if (m.onClose) m.onClose(); },
+  };
+  return m;
+}
+function modal(title, body, buttons, onOpen) {
+  return new Promise(res => {
+    const m = openModal(title, body);
+    buttons.forEach(b => {
+      const bt = el('button', 'btn ' + (b.cls || '')); bt.textContent = b.label;
+      bt.onclick = () => { m.close(); res(b.value); };
+      m.actions.append(bt);
+    });
+    body.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); m.close(); res(buttons[buttons.length - 1].value); }
+      if (e.key === 'Escape') { m.close(); res(buttons[0].value); }
+    });
+    if (onOpen) setTimeout(onOpen, 30);
+  });
+}
+async function askText(title, value) {
+  const body = el('div', 'field');
+  const inp = el('input'); inp.type = 'text'; inp.value = value || ''; inp.maxLength = 60;
+  body.append(inp);
+  const ok = await modal(title, body, [{ label: 'Vazgeç', cls: 'ghost', value: false }, { label: 'Kaydet', cls: 'primary', value: true }],
+    () => { inp.focus(); inp.select(); });
+  return ok ? inp.value.trim() : null;
+}
+function confirmBox(msg, okLabel = 'Tamam') {
+  const body = el('p'); body.textContent = msg;
+  return modal('Emin misin?', body, [{ label: 'Vazgeç', cls: 'ghost', value: false }, { label: okLabel, cls: 'danger', value: true }]);
+}
+
+function setupSegs(root) {
+  $$('.seg', root).forEach(seg => seg.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    $$('button', seg).forEach(x => x.classList.toggle('on', x === b));
+    seg.dispatchEvent(new Event('change', { bubbles: true }));
+  }));
+}
+const getSeg = seg => $('.on', seg).dataset.v;
+function setSeg(seg, v) { $$('button', seg).forEach(x => x.classList.toggle('on', x.dataset.v === String(v))); }
+
+function openPopover(pop, anchor, side) {
+  const wasOpen = pop.classList.contains('open');
+  closePopovers();
+  if (wasOpen) return;
+  pop.classList.add('open');
+  const r = anchor.getBoundingClientRect();
+  const pr = pop.getBoundingClientRect();
+  let left, top;
+  if (side === 'right') { left = r.right + 10; top = r.top; }
+  else { left = r.right - pr.width; top = r.bottom + 8; }
+  left = clamp(left, 8, innerWidth - pr.width - 8);
+  top = clamp(top, 8, innerHeight - pr.height - 8);
+  pop.style.left = left + 'px'; pop.style.top = top + 'px';
+}
+function closePopovers() { $$('.popover.open').forEach(p => p.classList.remove('open')); }
+document.addEventListener('pointerdown', e => {
+  if (e.target.closest('.popover') || e.target.closest('[data-pop]')) return;
+  if ($('.popover.open')) {
+    closePopovers();
+    // tuvale dokunarak popover kapatıldıysa o dokunuş çizim yapmasın
+    if (e.target.closest('#viewport')) e.stopPropagation();
+  }
+}, true);
+
+// ============================================================
+//  Araç paneli: fırça, silgi, kalınlık, renk
+// ============================================================
+function updateToolUI() {
+  $$('.tool[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === prefs.tool));
+  const d = clamp(prefs.size, 3, 30);
+  const dot = $('#sizeDot');
+  dot.style.width = dot.style.height = d + 'px';
+  $('#sizeLbl').textContent = prefs.size;
+  const pv = $('#sizePreview');
+  pv.style.width = pv.style.height = Math.min(prefs.size * view.bs, 96) + 'px';
+  pv.style.background = prefs.color;
+  pv.style.opacity = prefs.opacity;
+  $('#sizeRange').value = prefs.size;
+  $('#opRange').value = Math.round(prefs.opacity * 100);
+  $('#opLbl').textContent = Math.round(prefs.opacity * 100) + '%';
+  $('#pressChk').checked = prefs.pressure;
+  $('#colorDot').style.background = prefs.color;
+  $('#colorHex').textContent = prefs.color.toUpperCase();
+  $('#colorInput').value = prefs.color;
+  $$('#palette button').forEach(b => b.classList.toggle('on', b.dataset.c === prefs.color));
+  updateCursorSize();
+}
+function setTool(t) { prefs.tool = t; savePrefs(); updateToolUI(); }
+function setColor(c, addRecent = true) {
+  prefs.color = c.toLowerCase();
+  if (prefs.tool === 'eraser') prefs.tool = 'brush';
+  if (addRecent) {
+    prefs.recent = [prefs.color, ...prefs.recent.filter(x => x !== prefs.color)].slice(0, 8);
+    buildRecent();
+  }
+  savePrefs(); updateToolUI();
+}
+function buildPalette() {
+  const pal = $('#palette');
+  pal.innerHTML = '';
+  PALETTE.forEach(c => {
+    const b = el('button'); b.style.background = c; b.dataset.c = c;
+    b.onclick = () => setColor(c);
+    pal.append(b);
+  });
+}
+function buildRecent() {
+  const r = $('#recent');
+  r.innerHTML = '';
+  prefs.recent.forEach(c => {
+    const b = el('button'); b.style.background = c; b.dataset.c = c;
+    b.onclick = () => setColor(c);
+    r.append(b);
+  });
+}
+function updatePenBtn() {
+  const b = $('#btnPenOnly');
+  b.classList.toggle('on-soft', prefs.pencilOnly);
+  b.title = prefs.pencilOnly ? 'Sadece Apple Pencil çizer (parmak: yakınlaştır)' : 'Parmakla da çizilebilir';
+}
+function updateOnionUI() {
+  $('#onionChk').checked = prefs.onion;
+  $('#onionNextChk').checked = prefs.onionNext;
+  setSeg($('#onionPrev'), prefs.onionPrev);
+  $('#onionOp').value = Math.round(prefs.onionOp * 100);
+  $('#onionOpLbl').textContent = Math.round(prefs.onionOp * 100) + '%';
+}
+
+// ============================================================
+//  Bağlantılar
+// ============================================================
+function bindUI() {
+  $('#btnNew').onclick = newProjectDialog;
+  $('#btnHome').onclick = closeProject;
+  $('#projName').onclick = async () => {
+    const n = await askText('Projeyi yeniden adlandır', S.project.name);
+    if (n) { S.project.name = n; $('#projName').textContent = n; scheduleSave(); }
+  };
+  $('#btnUndo').onclick = undo;
+  $('#btnRedo').onclick = redo;
+  $('#btnPlay').onclick = togglePlay;
+  $('#btnExport').onclick = exportDialog;
+  $('#btnAddFrame').onclick = addFrame;
+  $('#btnDupFrame').onclick = dupFrame;
+  $('#btnDelFrame').onclick = delFrame;
+  $('#btnMoveL').onclick = () => moveFrame(-1);
+  $('#btnMoveR').onclick = () => moveFrame(1);
+  $('#btnFit').onclick = resetView;
+  $('#btnClear').onclick = clearFrame;
+  $('#btnPenOnly').onclick = () => {
+    prefs.pencilOnly = !prefs.pencilOnly; savePrefs(); updatePenBtn();
+    toast(prefs.pencilOnly ? 'Sadece Apple Pencil çizer · parmaklar yakınlaştırır' : 'Parmakla da çizebilirsin');
+  };
+  $$('.tool[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
+
+  // popover açıcılar
+  for (const [btn, pop, side] of [['#btnSize', '#popSize', 'right'], ['#btnColor', '#popColor', 'right'], ['#btnOnion', '#popOnion', 'down'], ['#btnScenes', '#popScenes', 'down']]) {
+    const b = $(btn); b.dataset.pop = '1';
+    b.onclick = () => { if (pop === '#popScenes') buildSceneList(); openPopover($(pop), b, side); };
+  }
+  // hologram butonu: kısa dokunuş aç/kapa, uzun bas → ayarlar. Masaüstünde tıklama ayarları açar ve kapatma da oradan.
+  const onionBtn = $('#btnOnion');
+  let lp = null, lpFired = false;
+  onionBtn.onclick = null;
+  onionBtn.addEventListener('pointerdown', () => { lpFired = false; lp = setTimeout(() => { lpFired = true; openPopover($('#popOnion'), onionBtn, 'down'); }, 450); });
+  onionBtn.addEventListener('pointerup', () => clearTimeout(lp));
+  onionBtn.addEventListener('pointerleave', () => clearTimeout(lp));
+  onionBtn.addEventListener('click', () => {
+    if (lpFired) return;
+    if ($('#popOnion').classList.contains('open')) return closePopovers();
+    prefs.onion = !prefs.onion; savePrefs(); updateOnionUI(); renderOnion();
+    toast(prefs.onion ? 'Hologram açık (ayarlar için basılı tut)' : 'Hologram kapalı', 1500);
+  });
+  onionBtn.addEventListener('contextmenu', e => { e.preventDefault(); openPopover($('#popOnion'), onionBtn, 'down'); });
+
+  $('#sizeRange').oninput = e => { prefs.size = +e.target.value; savePrefs(); updateToolUI(); };
+  $('#opRange').oninput = e => { prefs.opacity = +e.target.value / 100; savePrefs(); updateToolUI(); };
+  $('#pressChk').onchange = e => { prefs.pressure = e.target.checked; savePrefs(); };
+  $('#colorInput').oninput = e => setColor(e.target.value, false);
+  $('#colorInput').onchange = e => setColor(e.target.value, true);
+
+  setupSegs(document);
+  $('#onionChk').onchange = e => { prefs.onion = e.target.checked; savePrefs(); renderOnion(); };
+  $('#onionNextChk').onchange = e => { prefs.onionNext = e.target.checked; savePrefs(); renderOnion(); };
+  $('#onionPrev').addEventListener('change', e => { prefs.onionPrev = +getSeg(e.currentTarget); savePrefs(); renderOnion(); });
+  $('#onionOp').oninput = e => { prefs.onionOp = +e.target.value / 100; savePrefs(); updateOnionUI(); renderOnion(); };
+
+  $('#btnAddScene').onclick = addScene;
+
+  const fs = $('#fpsSel');
+  fs.innerHTML = FPS_LIST.map(f => `<option>${f}</option>`).join('');
+  fs.onchange = () => { S.project.fps = +fs.value; scheduleSave(); };
+}
+
+let spaceDown = false;
+document.addEventListener('keydown', e => {
+  if (!S.project || $('#modalRoot').children.length || e.target.matches('input, select, textarea')) return;
+  const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+  if (mod && k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+  else if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); redo(); }
+  else if (mod) return;
+  else if (k === 'b') setTool('brush');
+  else if (k === 'e') setTool('eraser');
+  else if (k === 'n') addFrame();
+  else if (k === 'd') dupFrame();
+  else if (k === 'o') $('#btnOnion').click();
+  else if (k === 'arrowleft' || k === ',') gotoFrame(S.frameIdx - 1);
+  else if (k === 'arrowright' || k === '.') gotoFrame(S.frameIdx + 1);
+  else if (k === '[') { prefs.size = clamp(prefs.size - 2, 1, 100); updateToolUI(); savePrefs(); }
+  else if (k === ']') { prefs.size = clamp(prefs.size + 2, 1, 100); updateToolUI(); savePrefs(); }
+  else if (k === ' ') { e.preventDefault(); if (e.repeat) spaceDown = true; else { spaceDown = true; spaceTap = true; } }
+  else if (k === '0') resetView();
+});
+let spaceTap = false;
+document.addEventListener('keyup', e => {
+  if (e.key === ' ') {
+    spaceDown = false;
+    if (spaceTap && !pan && S.project && !$('#modalRoot').children.length) togglePlay();
+    spaceTap = false;
+  }
+});
+viewport.addEventListener('pointerdown', () => { spaceTap = false; }, true);
+
+// ============================================================
+//  Başlat
+// ============================================================
+async function init() {
+  fillIcons();
+  buildPalette(); buildRecent();
+  bindUI();
+  updateToolUI(); updatePenBtn(); updateOnionUI();
+  try {
+    await dbOpen();
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    await renderMenu();
+  } catch (e) {
+    console.error(e);
+    toast('Depolama açılamadı: ' + e.message, 5000);
+  }
+  if ('serviceWorker' in navigator && location.protocol !== 'file:' && window.isSecureContext) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+}
+init();
+
+})();
