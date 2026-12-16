@@ -61,6 +61,7 @@
       <button class="tool" data-tool="fill" data-ic="fill" title="Kova ile doldur (G)"></button>
       <button class="tool" data-tool="smudge" data-ic="smudge" title="Karıştırıcı (M)"></button>
       <button class="tool" data-tool="eraser" data-ic="eraser" title="Silgi (E)"></button>
+      <button class="tool" data-tool="picker" data-ic="eyedrop" title="Damlalık: tuvalden renk al (I)"></button>
       <div class="sep-h"></div>
       <button class="tool size-btn" id="btnSize" title="Kalınlık ayarları"><i id="sizeDot"></i><small id="sizeLbl">8</small></button>
       <div class="size-slider" id="sizeSlider" title="Kalınlık: yukarı kalın, aşağı ince">
@@ -81,6 +82,7 @@
         <canvas id="playCanvas"></canvas>
       </div>
       <div id="cursorRing"></div>
+      <div id="pickLoupe"></div>
       <div id="sizeGhost"><i></i><span></span></div>
       <div id="frameBadge">Kare 1 / 1</div>
     </main>
@@ -127,18 +129,31 @@
     <p class="hint">0 = bulanıklık yok, renkler net karışır · Artırırsan geçiş buğulu/yumuşak olur</p>
     <label class="check"><input type="checkbox" id="keepChk"> Kenarı koru (boyayı şeklin dışına taşırma)</label>
   </div>
+  <div id="stabBox">
+    <h4>Çizgi düzeltme <span id="stabLbl"></span></h4>
+    <input type="range" id="stabRange" min="0" max="100" step="1">
+    <p class="hint">Eldeki titremeyi yok sayar, temiz kontur çizgileri verir. Yüksek değer = daha düzgün ama biraz geriden gelir.</p>
+  </div>
   <label class="check"><input type="checkbox" id="pressChk"> Kalem basıncı etkilesin</label>
 </div>
 
-<div id="popColor" class="popover">
-  <h4>Renk</h4>
+<div id="popColor" class="popover color-pop">
+  <div class="cp-head">
+    <div class="cp-swatches" title="Yeni / önceki renk"><i id="cpNew"></i><i id="cpOld"></i></div>
+    <label class="cp-hex">HEX <input type="text" id="hexInput" maxlength="7" spellcheck="false" autocomplete="off" autocapitalize="off"></label>
+    <button class="ib" id="btnEyedrop" data-ic="eyedrop" title="Damlalık: tuvalden renk al (I)"></button>
+  </div>
+  <div class="cp-sv" id="cpSV"><canvas id="svCanvas" width="256" height="160"></canvas><i id="svKnob"></i></div>
+  <div class="cp-hue" id="cpHue"><i id="hueKnob"></i></div>
+  <div class="cp-rgb">
+    <label><b>R</b><input type="range" id="rR" min="0" max="255"><input type="number" id="nR" min="0" max="255" inputmode="numeric"></label>
+    <label><b>G</b><input type="range" id="rG" min="0" max="255"><input type="number" id="nG" min="0" max="255" inputmode="numeric"></label>
+    <label><b>B</b><input type="range" id="rB" min="0" max="255"><input type="number" id="nB" min="0" max="255" inputmode="numeric"></label>
+  </div>
+  <h4>Hazır renkler</h4>
   <div id="palette" class="palette"></div>
   <h4>Son kullanılanlar</h4>
   <div id="recent" class="palette small"></div>
-  <div class="custom-color">
-    <label class="color-input"><input type="color" id="colorInput"><span>Özel renk seç</span></label>
-    <code id="colorHex"></code>
-  </div>
 </div>
 
 <div id="popOnion" class="popover">

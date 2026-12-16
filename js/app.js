@@ -36,6 +36,7 @@ const ICONS = {
   onion: '<rect x="2.5" y="2.5" width="12" height="12" rx="2.5" stroke-dasharray="2 2.5"/><rect x="9.5" y="9.5" width="12" height="12" rx="2.5"/>',
   video: '<rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5l6-3.5v10l-6-3.5"/>',
   brush: '<path d="M18.5 2.5a2.1 2.1 0 013 3L10 17l-4 1 1-4z"/><path d="M15 6l3 3"/><path d="M3 21c2 0 3-1 3-3"/>',
+  eyedrop: '<path d="M14.5 4.5l5 5"/><path d="M17.5 2.5a2.1 2.1 0 013 3l-2 2-3-3z"/><path d="M15.5 7.5L6 17l-1 3 3-1 9.5-9.5"/>',
   fill: '<path d="M4 12.5L10.5 6l7 7-6.5 6.5z"/><path d="M4 12.5h13.5"/><path d="M7.5 3l3 3"/><path d="M20 15.5s1.8 2.3 1.8 3.5a1.8 1.8 0 01-3.6 0c0-1.2 1.8-3.5 1.8-3.5z"/>',
   smudge: '<path d="M12 2.5s6.5 7 6.5 11.5a6.5 6.5 0 01-13 0C5.5 9.5 12 2.5 12 2.5z"/><path d="M8.8 14.5a3.3 3.3 0 003.4 3.2"/>',
   eraser: '<path d="M7 21h13"/><path d="M4.5 15.5l10-10a2 2 0 012.8 0l3.2 3.2a2 2 0 010 2.8L12 20H8.5z"/><path d="M9 11l6 6"/>',
@@ -111,7 +112,7 @@ async function decodeImage(buf, type = 'image/png') {
 const prefs = Object.assign({
   tool: 'brush', color: '#000000', size: 8, opacity: 1, pressure: true,
   recent: [], onion: true, onionPrev: 1, onionNext: false, onionOp: 0.2, pencilOnly: false,
-  smudge: 0.6, smudgeSoft: 0, smudgeKeep: true, fillTol: 40, toolSizes: { brush: 8, eraser: 30, smudge: 60 },
+  smudge: 0.6, smudgeSoft: 0, smudgeKeep: true, fillTol: 40, stab: 0.3, prevTool: 'brush', toolSizes: { brush: 8, eraser: 30, smudge: 60 },
 }, JSON.parse(localStorage.getItem('kk-prefs') || '{}'));
 // eski sürümden kalan koyu hologram ayarını yeni şeffaf varsayılana çek
 if (!prefs.v || prefs.v < 2) { prefs.onionOp = 0.2; prefs.v = 2; }
@@ -933,8 +934,28 @@ function doFill(e) {
   serial(commitEdit);
 }
 
+// ---------- Damlalık: tuvaldeki rengi seçer (arka plan rengiyle birleşik görünen renk) ----------
+function pickAt(st, p) {
+  const x = Math.floor(p.x), y = Math.floor(p.y);
+  if (x < 0 || y < 0 || x >= W || y >= H) return;
+  const d = ectx.getImageData(x, y, 1, 1).data, a = d[3] / 255;
+  const bg = hexToRgb(S.project.bg);
+  const c = [0, 1, 2].map(i => Math.round(d[i] * a + bg[i] * (1 - a)));
+  st.color = rgbHex(c[0], c[1], c[2]);
+  const lp = $('#pickLoupe'), rc = editCanvas.getBoundingClientRect(), vr = viewport.getBoundingClientRect();
+  lp.style.display = 'block';
+  lp.style.background = st.color;
+  lp.style.left = (rc.left - vr.left + (x + 0.5) * rc.width / W) + 'px';
+  lp.style.top = (rc.top - vr.top + (y + 0.5) * rc.height / H) + 'px';
+}
+
 function beginStroke(e) {
   if (prefs.tool === 'fill') { doFill(e); return; }
+  if (prefs.tool === 'picker') {
+    stroke = { id: e.pointerId, type: e.pointerType, tool: 'picker' };
+    pickAt(stroke, canvasPoint(e));
+    return;
+  }
   if (prefs.tool === 'smudge') {
     stroke = { id: e.pointerId, type: e.pointerType, tool: 'smudge', ctx: ectx, before: ectx.getImageData(0, 0, W, H) };
     smudgeBegin(stroke, canvasPoint(e));
@@ -953,8 +974,28 @@ function beginStroke(e) {
 }
 
 function addPoint(p) {
-  const st = stroke, ctx = st.ctx;
+  const st = stroke;
+  if (st.tool === 'picker') return pickAt(st, p);
   if (st.tool === 'smudge') return smudgeTo(st, p);
+  // Çizgi düzeltme ("tembel ip"): fırça ucu kalemi belli bir mesafeden ipe bağlıymış gibi izler;
+  // eldeki küçük titremeler çizgiye geçmez. Mesafe ekranda sabit (yakınlaştırmadan bağımsız) tutulur.
+  if (prefs.stab > 0) {
+    st.raw = p;
+    const R = prefs.stab * 22 / (view.bs * view.z);
+    if (!st.sp) st.sp = { x: p.x, y: p.y, p: p.p };
+    else {
+      const dx = p.x - st.sp.x, dy = p.y - st.sp.y, dd = Math.hypot(dx, dy);
+      if (dd <= R) return;
+      const k = (dd - R) / dd;
+      st.sp = { x: st.sp.x + dx * k, y: st.sp.y + dy * k, p: p.p };
+    }
+    p = st.sp;
+  }
+  drawPoint(st, p);
+}
+
+function drawPoint(st, p) {
+  const ctx = st.ctx;
   const target = prefs.size * (0.15 + 0.85 * p.p);
   st.w = st.w == null ? target : st.w * 0.55 + target * 0.45;
   if (!st.last) {
@@ -975,6 +1016,18 @@ function addPoint(p) {
 
 function endStroke() {
   const st = stroke; if (!st) return;
+  if (st.tool === 'picker') {
+    $('#pickLoupe').style.display = 'none';
+    stroke = null;
+    if (st.color) {
+      setTool(prefs.prevTool && prefs.prevTool !== 'picker' ? prefs.prevTool : 'brush');
+      setColor(st.color, true);
+      toast('Renk alındı: ' + st.color.toUpperCase(), 1200);
+    }
+    return;
+  }
+  // çizgi düzeltme açıksa ucu kalemin kaldırıldığı noktaya kadar tamamla
+  if (st.raw && st.sp && st.tool !== 'smudge') drawPoint(st, st.raw);
   if (st.tool === 'smudge') {
     pushUndo(curId(), st.before);
     stroke = null;
@@ -999,6 +1052,7 @@ function endStroke() {
 
 function cancelStroke() {
   if (!stroke) return;
+  if (stroke.tool === 'picker') { $('#pickLoupe').style.display = 'none'; stroke = null; return; }
   ectx.putImageData(stroke.before, 0, 0);
   stroke.ctx.globalCompositeOperation = 'source-over';
   sctx.clearRect(0, 0, W, H);
@@ -1111,7 +1165,7 @@ document.addEventListener('dblclick', e => e.preventDefault());
 
 // fırça imleci (fare / kalem hover)
 const ring = $('#cursorRing');
-function updateCursorSize() { const d = prefs.tool === 'fill' ? 8 : Math.max(4, prefs.size * view.bs * view.z); ring.style.width = ring.style.height = d + 'px'; }
+function updateCursorSize() { const d = prefs.tool === 'fill' || prefs.tool === 'picker' ? 8 : Math.max(4, prefs.size * view.bs * view.z); ring.style.width = ring.style.height = d + 'px'; }
 function moveCursor(e) {
   const r = viewport.getBoundingClientRect();
   ring.style.display = 'block';
@@ -1422,7 +1476,11 @@ function updateToolUI() {
   $('#fillBox').hidden = !fill;
   $('#fillTol').value = prefs.fillTol;
   $('#fillTolLbl').textContent = prefs.fillTol;
-  $('#sizeSlider').classList.toggle('off', fill);
+  $('#sizeSlider').classList.toggle('off', fill || prefs.tool === 'picker');
+  $('#editor').classList.toggle('picking', prefs.tool === 'picker');
+  $('#stabBox').hidden = !(prefs.tool === 'brush' || prefs.tool === 'eraser');
+  $('#stabRange').value = Math.round(prefs.stab * 100);
+  $('#stabLbl').textContent = prefs.stab ? Math.round(prefs.stab * 100) + '%' : 'Kapalı';
   $('#smudgeBox').hidden = !sm;
   $('#smRange').value = Math.round(prefs.smudge * 100);
   $('#smLbl').textContent = Math.round(prefs.smudge * 100) + '%';
@@ -1431,8 +1489,7 @@ function updateToolUI() {
   $('#softLbl').textContent = Math.round(prefs.smudgeSoft * 100) + '%';
   if (sm) { pv.style.background = 'radial-gradient(circle, #e5484d 0%, #b05aa0 45%, #3e63dd 100%)'; pv.style.opacity = 1; }
   $('#colorDot').style.background = prefs.color;
-  $('#colorHex').textContent = prefs.color.toUpperCase();
-  $('#colorInput').value = prefs.color;
+  updatePicker();
   $$('#palette button').forEach(b => b.classList.toggle('on', b.dataset.c === prefs.color));
   updateCursorSize();
 }
@@ -1484,11 +1541,13 @@ function showGhost() {
 // her araç kendi kalınlığını hatırlar
 function setTool(t) {
   if (t === prefs.tool) return updateToolUI();
+  if (t === 'picker') prefs.prevTool = prefs.tool;
   prefs.toolSizes[prefs.tool] = prefs.size;
   prefs.tool = t;
   prefs.size = prefs.toolSizes[t] || prefs.size;
   savePrefs(); updateToolUI();
   if (t === 'smudge') toast('Karıştırıcı: iki rengin sınırında sürükle', 1800);
+  if (t === 'picker') toast('Damlalık: almak istediğin renge dokun', 1600);
 }
 function setColor(c, addRecent = true) {
   prefs.color = c.toLowerCase();
@@ -1499,6 +1558,85 @@ function setColor(c, addRecent = true) {
   }
   savePrefs(); updateToolUI();
 }
+// ---------- Tam renk seçici (HSV kutusu + ton şeridi + R/G/B + HEX) ----------
+const cp = { h: 0, s: 0, v: 0, old: '#000000', internal: false };
+const rgbHex = (r, g, b) => '#' + [r, g, b].map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
+function rgbToHsv(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let h = 0;
+  if (d) h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [(h * 60 + 360) % 360, mx ? d / mx : 0, mx];
+}
+function hsvToRgb(h, s, v) {
+  const f = n => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); };
+  return [f(5) * 255, f(3) * 255, f(1) * 255];
+}
+function updatePicker() {
+  if (!cp.internal) {               // renk dışarıdan değiştiyse HSV'yi ondan hesapla (griyken tonu koru)
+    const [h, s, v] = rgbToHsv(...hexToRgb(prefs.color));
+    if (s > 0 && v > 0) cp.h = h;
+    if (v > 0) cp.s = s;
+    cp.v = v;
+  }
+  const c = $('#svCanvas'), x = c.getContext('2d');
+  x.fillStyle = `hsl(${cp.h},100%,50%)`; x.fillRect(0, 0, c.width, c.height);
+  let g = x.createLinearGradient(0, 0, c.width, 0); g.addColorStop(0, '#fff'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  x.fillStyle = g; x.fillRect(0, 0, c.width, c.height);
+  g = x.createLinearGradient(0, 0, 0, c.height); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, '#000');
+  x.fillStyle = g; x.fillRect(0, 0, c.width, c.height);
+  const sk = $('#svKnob');
+  sk.style.left = cp.s * 100 + '%'; sk.style.top = (1 - cp.v) * 100 + '%'; sk.style.background = prefs.color;
+  const hk = $('#hueKnob');
+  hk.style.left = cp.h / 360 * 100 + '%'; hk.style.background = `hsl(${cp.h},100%,50%)`;
+  const [R, G, B] = hexToRgb(prefs.color);
+  const set = (k, v, from, to) => {
+    $('#r' + k).value = v; if (document.activeElement !== $('#n' + k)) $('#n' + k).value = v;
+    $('#r' + k).style.background = `linear-gradient(to right, ${from}, ${to})`;
+  };
+  set('R', R, `rgb(0,${G},${B})`, `rgb(255,${G},${B})`);
+  set('G', G, `rgb(${R},0,${B})`, `rgb(${R},255,${B})`);
+  set('B', B, `rgb(${R},${G},0)`, `rgb(${R},${G},255)`);
+  if (document.activeElement !== $('#hexInput')) $('#hexInput').value = prefs.color.toUpperCase();
+  $('#cpNew').style.background = prefs.color;
+  $('#cpOld').style.background = cp.old;
+}
+function pickerSet(hex, commit, internal) {
+  cp.internal = !!internal;
+  setColor(hex, commit);
+  cp.internal = false;
+}
+function dragArea(elm, onMove, onEnd) {
+  let id = null;
+  const at = e => { const r = elm.getBoundingClientRect(); onMove(clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1)); };
+  elm.addEventListener("pointerdown", e => { e.preventDefault(); id = e.pointerId; try { elm.setPointerCapture(id); } catch (_) {} at(e); });
+  elm.addEventListener('pointermove', e => { if (e.pointerId === id) at(e); });
+  const end = e => { if (e.pointerId !== id) return; id = null; onEnd(); };
+  elm.addEventListener('pointerup', end); elm.addEventListener('pointercancel', end);
+}
+function setupPicker() {
+  const fromHsv = commit => pickerSet(rgbHex(...hsvToRgb(cp.h, cp.s, cp.v)), commit, true);
+  dragArea($('#cpSV'), (u, v) => { cp.s = u; cp.v = 1 - v; fromHsv(false); }, () => fromHsv(true));
+  dragArea($('#cpHue'), u => { cp.h = u * 359.9; fromHsv(false); }, () => fromHsv(true));
+  const rgbNow = () => rgbHex(+$('#rR').value, +$('#rG').value, +$('#rB').value);
+  for (const k of ['R', 'G', 'B']) {
+    $('#r' + k).oninput = () => pickerSet(rgbNow(), false);
+    $('#r' + k).onchange = () => pickerSet(rgbNow(), true);
+    $('#n' + k).onchange = e => { $('#r' + k).value = clamp(+e.target.value || 0, 0, 255); pickerSet(rgbNow(), true); };
+  }
+  const hx = $('#hexInput');
+  const readHex = () => {
+    let v = hx.value.trim().replace(/^#/, '');
+    if (/^[0-9a-f]{3}$/i.test(v)) v = v.split('').map(c => c + c).join('');
+    return /^[0-9a-f]{6}$/i.test(v) ? '#' + v.toLowerCase() : null;
+  };
+  hx.oninput = () => { const v = readHex(); if (v) pickerSet(v, false); };
+  hx.onchange = () => { const v = readHex(); if (v) pickerSet(v, true); hx.value = prefs.color.toUpperCase(); };
+  hx.onkeydown = e => { if (e.key === 'Enter') hx.blur(); };
+  $('#cpOld').onclick = () => pickerSet(cp.old, true);
+  $('#btnEyedrop').onclick = () => { closePopovers(); setTool('picker'); };
+}
+
 function buildPalette() {
   const pal = $('#palette');
   pal.innerHTML = '';
@@ -1560,7 +1698,11 @@ function bindUI() {
   // popover açıcılar
   for (const [btn, pop, side] of [['#btnSize', '#popSize', 'right'], ['#btnColor', '#popColor', 'right'], ['#btnOnion', '#popOnion', 'down'], ['#btnScenes', '#popScenes', 'down']]) {
     const b = $(btn); b.dataset.pop = '1';
-    b.onclick = () => { if (pop === '#popScenes') buildSceneList(); openPopover($(pop), b, side); };
+    b.onclick = () => {
+      if (pop === '#popScenes') buildSceneList();
+      if (pop === '#popColor') { cp.old = prefs.color; updatePicker(); }
+      openPopover($(pop), b, side);
+    };
   }
   // hologram butonu: kısa dokunuş aç/kapa, uzun bas → ayarlar. Masaüstünde tıklama ayarları açar ve kapatma da oradan.
   const onionBtn = $('#btnOnion');
@@ -1584,8 +1726,8 @@ function bindUI() {
   $('#keepChk').onchange = e => { prefs.smudgeKeep = e.target.checked; savePrefs(); };
   $('#softRange').oninput = e => { prefs.smudgeSoft = +e.target.value / 100; savePrefs(); updateToolUI(); };
   $('#smRange').oninput = e => { prefs.smudge = +e.target.value / 100; savePrefs(); updateToolUI(); };
-  $('#colorInput').oninput = e => setColor(e.target.value, false);
-  $('#colorInput').onchange = e => setColor(e.target.value, true);
+  setupPicker();
+  $('#stabRange').oninput = e => { prefs.stab = +e.target.value / 100; savePrefs(); updateToolUI(); };
 
   setupSegs(document);
   $('#onionChk').onchange = e => { prefs.onion = e.target.checked; savePrefs(); renderOnion(); };
@@ -1611,6 +1753,7 @@ document.addEventListener('keydown', e => {
   else if (k === 'e') setTool('eraser');
   else if (k === 'm') setTool('smudge');
   else if (k === 'g' || k === 'f') setTool('fill');
+  else if (k === 'i') setTool('picker');
   else if (k === 'n') addFrame();
   else if (k === 'd') dupFrame();
   else if (k === 'o') $('#btnOnion').click();
