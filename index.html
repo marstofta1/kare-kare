@@ -58,6 +58,7 @@
   <div class="workspace">
     <aside class="toolbar">
       <button class="tool" data-tool="brush" data-ic="brush" title="Fırça (B)"></button>
+      <button class="tool" data-tool="fill" data-ic="fill" title="Kova ile doldur (G)"></button>
       <button class="tool" data-tool="smudge" data-ic="smudge" title="Karıştırıcı (M)"></button>
       <button class="tool" data-tool="eraser" data-ic="eraser" title="Silgi (E)"></button>
       <div class="sep-h"></div>
@@ -104,8 +105,15 @@
 <!-- ============ POPOVER'LAR ============ -->
 <div id="popSize" class="popover">
   <h4 id="popSizeTitle">Kalınlık</h4>
-  <div class="size-preview"><i id="sizePreview"></i></div>
-  <input type="range" id="sizeRange" min="1" max="150" step="1">
+  <div id="sizeBox">
+    <div class="size-preview"><i id="sizePreview"></i></div>
+    <input type="range" id="sizeRange" min="1" max="150" step="1">
+  </div>
+  <div id="fillBox" hidden>
+    <h4>Tolerans <span id="fillTolLbl"></span></h4>
+    <input type="range" id="fillTol" min="0" max="150" step="1">
+    <p class="hint">Düşük: sadece aynı renge dolar · Yüksek: benzer tonları da kaplar. Dolgu çizgilerin arkasına da biraz taşar, böylece kenarda beyaz boşluk kalmaz.</p>
+  </div>
   <div id="opBox">
     <h4>Opaklık <span id="opLbl"></span></h4>
     <input type="range" id="opRange" min="5" max="100" step="1">

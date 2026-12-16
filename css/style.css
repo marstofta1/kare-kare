@@ -150,6 +150,7 @@ h2 { font-size: 20px; margin: 0 0 14px; }
   background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.5);
 }
 .size-slider.drag .ss-thumb { background: var(--acc2); }
+.size-slider.off { opacity: .3; pointer-events: none; }
 
 #sizeGhost {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); pointer-events: none;

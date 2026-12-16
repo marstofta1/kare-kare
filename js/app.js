@@ -36,6 +36,7 @@ const ICONS = {
   onion: '<rect x="2.5" y="2.5" width="12" height="12" rx="2.5" stroke-dasharray="2 2.5"/><rect x="9.5" y="9.5" width="12" height="12" rx="2.5"/>',
   video: '<rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5l6-3.5v10l-6-3.5"/>',
   brush: '<path d="M18.5 2.5a2.1 2.1 0 013 3L10 17l-4 1 1-4z"/><path d="M15 6l3 3"/><path d="M3 21c2 0 3-1 3-3"/>',
+  fill: '<path d="M4 12.5L10.5 6l7 7-6.5 6.5z"/><path d="M4 12.5h13.5"/><path d="M7.5 3l3 3"/><path d="M20 15.5s1.8 2.3 1.8 3.5a1.8 1.8 0 01-3.6 0c0-1.2 1.8-3.5 1.8-3.5z"/>',
   smudge: '<path d="M12 2.5s6.5 7 6.5 11.5a6.5 6.5 0 01-13 0C5.5 9.5 12 2.5 12 2.5z"/><path d="M8.8 14.5a3.3 3.3 0 003.4 3.2"/>',
   eraser: '<path d="M7 21h13"/><path d="M4.5 15.5l10-10a2 2 0 012.8 0l3.2 3.2a2 2 0 010 2.8L12 20H8.5z"/><path d="M9 11l6 6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -110,7 +111,7 @@ async function decodeImage(buf, type = 'image/png') {
 const prefs = Object.assign({
   tool: 'brush', color: '#000000', size: 8, opacity: 1, pressure: true,
   recent: [], onion: true, onionPrev: 1, onionNext: false, onionOp: 0.2, pencilOnly: false,
-  smudge: 0.6, toolSizes: { brush: 8, eraser: 30, smudge: 60 },
+  smudge: 0.6, fillTol: 40, toolSizes: { brush: 8, eraser: 30, smudge: 60 },
 }, JSON.parse(localStorage.getItem('kk-prefs') || '{}'));
 // eski sürümden kalan koyu hologram ayarını yeni şeffaf varsayılana çek
 if (!prefs.v || prefs.v < 2) { prefs.onionOp = 0.2; prefs.v = 2; }
@@ -835,7 +836,103 @@ function smudgeTo(st, p) {
   st.last = p;
 }
 
+// ---------- Kova ile doldurma ----------
+// Dokunulan noktaya benzeyen (tolerans içindeki) bitişik pikselleri doldurur. Çizgilerin yumuşak (anti-aliased)
+// kenarlarında beyaz boşluk kalmasın diye dolgu 1-2 piksel genişletilir ve o kenar piksellerine çizginin ARKASINA
+// boyanır; böylece çizgi keskin kalır.
+function floodFill(px, py) {
+  const x0 = Math.floor(px), y0 = Math.floor(py);
+  if (x0 < 0 || y0 < 0 || x0 >= W || y0 >= H) return false;
+  const img = ectx.getImageData(0, 0, W, H), d = img.data;
+  const N = W * H;
+  // karşılaştırma önceden çarpılmış renkle: tüm saydam pikseller aynı sayılır
+  const pm = new Uint8ClampedArray(N * 4);
+  for (let i = 0, j = 0; i < N; i++, j += 4) {
+    const a = d[j + 3];
+    pm[j] = d[j] * a / 255; pm[j + 1] = d[j + 1] * a / 255; pm[j + 2] = d[j + 2] * a / 255; pm[j + 3] = a;
+  }
+  const s = (y0 * W + x0) * 4;
+  const sr = pm[s], sg = pm[s + 1], sb = pm[s + 2], sa = pm[s + 3];
+  const tol = prefs.fillTol;
+  const fc = hexToRgb(prefs.color), fa = prefs.opacity;
+  // zaten aynı renkse bir şey yapma
+  if (sa === 255 && Math.abs(d[s] - fc[0]) <= 2 && Math.abs(d[s + 1] - fc[1]) <= 2 && Math.abs(d[s + 2] - fc[2]) <= 2 && fa >= 1) return false;
+
+  const match = i => {
+    const j = i * 4;
+    return Math.abs(pm[j] - sr) <= tol && Math.abs(pm[j + 1] - sg) <= tol &&
+           Math.abs(pm[j + 2] - sb) <= tol && Math.abs(pm[j + 3] - sa) <= tol;
+  };
+  // satır taramalı (scanline) doldurma
+  const mask = new Uint8Array(N);
+  const stack = [x0, y0];
+  while (stack.length) {
+    const y = stack.pop(), x = stack.pop();
+    let i = y * W + x;
+    if (mask[i] || !match(i)) continue;
+    let l = x, r = x;
+    while (l > 0 && !mask[i - (x - l) - 1] && match(i - (x - l) - 1)) l--;
+    while (r < W - 1 && !mask[i + (r - x) + 1] && match(i + (r - x) + 1)) r++;
+    const row = y * W;
+    for (let k = l; k <= r; k++) mask[row + k] = 1;
+    for (const ny of [y - 1, y + 1]) {
+      if (ny < 0 || ny >= H) continue;
+      const nrow = ny * W;
+      let inRun = false;
+      for (let k = l; k <= r; k++) {
+        const ok = !mask[nrow + k] && match(nrow + k);
+        if (ok && !inRun) { stack.push(k, ny); inRun = true; }
+        else if (!ok) inRun = false;
+      }
+    }
+  }
+  // kenar genişletme: dolguya komşu (2 px'e kadar) ama dolmamış pikseller = çizgi kenarı
+  const edge = new Uint8Array(N);
+  const GROW = 2;
+  for (let pass = 0; pass < GROW; pass++) {
+    const src = pass === 0 ? mask : edge.slice();
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      if (mask[i] || edge[i]) continue;
+      if ((x > 0 && src[i - 1]) || (x < W - 1 && src[i + 1]) || (y > 0 && src[i - W]) || (y < H - 1 && src[i + W])) edge[i] = 1;
+    }
+  }
+  // boya: dolgu alanına üstten (source-over), kenar piksellerine alttan (destination-over)
+  for (let i = 0, j = 0; i < N; i++, j += 4) {
+    if (!mask[i] && !edge[i]) continue;
+    const da = d[j + 3] / 255;
+    let r, g, b, a;
+    if (mask[i]) {           // fill over existing
+      a = fa + da * (1 - fa);
+      if (a <= 0) continue;
+      r = (fc[0] * fa + d[j] * da * (1 - fa)) / a;
+      g = (fc[1] * fa + d[j + 1] * da * (1 - fa)) / a;
+      b = (fc[2] * fa + d[j + 2] * da * (1 - fa)) / a;
+    } else {                 // fill behind existing line
+      a = da + fa * (1 - da);
+      if (a <= 0) continue;
+      r = (d[j] * da + fc[0] * fa * (1 - da)) / a;
+      g = (d[j + 1] * da + fc[1] * fa * (1 - da)) / a;
+      b = (d[j + 2] * da + fc[2] * fa * (1 - da)) / a;
+    }
+    d[j] = r; d[j + 1] = g; d[j + 2] = b; d[j + 3] = a * 255;
+  }
+  ectx.putImageData(img, 0, 0);
+  return true;
+}
+function hexToRgb(h) { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+
+function doFill(e) {
+  const p = canvasPoint(e);
+  const before = ectx.getImageData(0, 0, W, H);
+  if (!floodFill(p.x, p.y)) return;
+  pushUndo(curId(), before);
+  S.editDirty = true;
+  serial(commitEdit);
+}
+
 function beginStroke(e) {
+  if (prefs.tool === 'fill') { doFill(e); return; }
   if (prefs.tool === 'smudge') {
     stroke = { id: e.pointerId, type: e.pointerType, tool: 'smudge', ctx: ectx, before: ectx.getImageData(0, 0, W, H) };
     smudgeBegin(stroke, canvasPoint(e));
@@ -1012,7 +1109,7 @@ document.addEventListener('dblclick', e => e.preventDefault());
 
 // fırça imleci (fare / kalem hover)
 const ring = $('#cursorRing');
-function updateCursorSize() { const d = Math.max(4, prefs.size * view.bs * view.z); ring.style.width = ring.style.height = d + 'px'; }
+function updateCursorSize() { const d = prefs.tool === 'fill' ? 8 : Math.max(4, prefs.size * view.bs * view.z); ring.style.width = ring.style.height = d + 'px'; }
 function moveCursor(e) {
   const r = viewport.getBoundingClientRect();
   ring.style.display = 'block';
@@ -1316,9 +1413,14 @@ function updateToolUI() {
   $('#opRange').value = Math.round(prefs.opacity * 100);
   $('#opLbl').textContent = Math.round(prefs.opacity * 100) + '%';
   $('#pressChk').checked = prefs.pressure;
-  const sm = prefs.tool === 'smudge';
-  $('#popSizeTitle').textContent = sm ? 'Karıştırıcı boyutu' : prefs.tool === 'eraser' ? 'Silgi kalınlığı' : 'Fırça kalınlığı';
+  const sm = prefs.tool === 'smudge', fill = prefs.tool === 'fill';
+  $('#popSizeTitle').textContent = fill ? 'Kova ile doldurma' : sm ? 'Karıştırıcı boyutu' : prefs.tool === 'eraser' ? 'Silgi kalınlığı' : 'Fırça kalınlığı';
   $('#opBox').hidden = sm;
+  $('#sizeBox').hidden = fill;
+  $('#fillBox').hidden = !fill;
+  $('#fillTol').value = prefs.fillTol;
+  $('#fillTolLbl').textContent = prefs.fillTol;
+  $('#sizeSlider').classList.toggle('off', fill);
   $('#smudgeBox').hidden = !sm;
   $('#smRange').value = Math.round(prefs.smudge * 100);
   $('#smLbl').textContent = Math.round(prefs.smudge * 100) + '%';
@@ -1385,7 +1487,7 @@ function setTool(t) {
 }
 function setColor(c, addRecent = true) {
   prefs.color = c.toLowerCase();
-  if (prefs.tool !== 'brush') setTool('brush');
+  if (prefs.tool === 'eraser' || prefs.tool === 'smudge') setTool('brush');
   if (addRecent) {
     prefs.recent = [prefs.color, ...prefs.recent.filter(x => x !== prefs.color)].slice(0, 8);
     buildRecent();
@@ -1473,6 +1575,7 @@ function bindUI() {
   $('#sizeRange').oninput = e => { prefs.size = +e.target.value; savePrefs(); updateToolUI(); };
   $('#opRange').oninput = e => { prefs.opacity = +e.target.value / 100; savePrefs(); updateToolUI(); };
   $('#pressChk').onchange = e => { prefs.pressure = e.target.checked; savePrefs(); };
+  $('#fillTol').oninput = e => { prefs.fillTol = +e.target.value; savePrefs(); updateToolUI(); };
   $('#smRange').oninput = e => { prefs.smudge = +e.target.value / 100; savePrefs(); updateToolUI(); };
   $('#colorInput').oninput = e => setColor(e.target.value, false);
   $('#colorInput').onchange = e => setColor(e.target.value, true);
@@ -1500,6 +1603,7 @@ document.addEventListener('keydown', e => {
   else if (k === 'b') setTool('brush');
   else if (k === 'e') setTool('eraser');
   else if (k === 'm') setTool('smudge');
+  else if (k === 'g' || k === 'f') setTool('fill');
   else if (k === 'n') addFrame();
   else if (k === 'd') dupFrame();
   else if (k === 'o') $('#btnOnion').click();
